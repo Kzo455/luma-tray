@@ -1,0 +1,7 @@
+#include "resource.h"
+
+IDI_APP_ICON   ICON "icon_light.ico"
+IDI_ICON_DARK  ICON "icon_dark.ico"
+IDI_ICON_LIGHT ICON "icon_light.ico"
+
+1 24 "app.manifest"
