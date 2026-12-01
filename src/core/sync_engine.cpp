@@ -15,8 +15,14 @@ void SyncEngine::SetMonitors(std::vector<MonitorInfo> monitors) {
     monitors_ = std::move(monitors);
     if (const auto* internal = FindInternalMonitor()) {
         lastInternalBrightness_ = internal->brightness;
+        if (expectedInternalBrightness_ >= 0 && internal->brightness != expectedInternalBrightness_) {
+            expectedInternalBrightness_ = -1;
+            ignoreInternalUntilMs_ = 0;
+        }
     } else {
         lastInternalBrightness_ = -1;
+        expectedInternalBrightness_ = -1;
+        ignoreInternalUntilMs_ = 0;
     }
 }
 

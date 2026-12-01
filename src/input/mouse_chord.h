@@ -43,6 +43,62 @@ struct MouseChordOutput {
 
 bool IsProcessPathExcluded(std::wstring_view processPath, const std::vector<std::wstring>& excludedList) noexcept;
 
+struct ForegroundModeDecision {
+    bool bypassed = false;
+    bool deferredTap = false;
+};
+
+struct MouseTapLatencyRecord {
+    MouseButtonTrigger button = MouseButtonTrigger::None;
+    MouseButtonMode configuredMode = MouseButtonMode::Auto;
+    bool deferredTap = false;
+    bool bypassed = false;
+    bool swallowedDown = false;
+    bool swallowedUp = false;
+    bool replayed = false;
+    bool hasWheel = false;
+    bool injFallbackMatched = false;
+    uint32_t sendInputSent = 0;
+    uint32_t downFlags = 0;
+    uint32_t upFlags = 0;
+    uint32_t injDownFlags = 0;
+    uint32_t injUpFlags = 0;
+    uintptr_t downExtraInfo = 0;
+    uintptr_t upExtraInfo = 0;
+    uintptr_t injDownExtraInfo = 0;
+    uintptr_t injUpExtraInfo = 0;
+    uint64_t downTick64 = 0;
+    uint64_t upTick64 = 0;
+    int32_t downQueueLagMs = 0;
+    int32_t upQueueLagMs = 0;
+    int64_t qpcFreq = 0;
+    int64_t qpcDownEnter = 0;
+    int64_t qpcDownRefreshEnd = 0;
+    int64_t qpcDownExit = 0;
+    int64_t qpcUpEnter = 0;
+    int64_t qpcUpPostReplay = 0;
+    int64_t qpcUpExit = 0;
+    int64_t qpcReplayEnter = 0;
+    int64_t qpcSendInputStart = 0;
+    int64_t qpcSendInputEnd = 0;
+    int64_t qpcInjDownEnter = 0;
+    int64_t qpcInjDownExit = 0;
+    int64_t qpcInjUpEnter = 0;
+    int64_t qpcInjUpExit = 0;
+    uint64_t traceId = 0;
+    bool active = false;
+};
+
+std::string FormatMouseTapLatencyRecord(const MouseTapLatencyRecord& rec);
+
+ForegroundModeDecision EvaluateForegroundMouseMode(
+    MouseButtonMode mode,
+    bool hasAnyBinding,
+    std::wstring_view foregroundProcessPath,
+    const std::vector<std::wstring>& excludedProcesses,
+    const std::vector<std::wstring>& passthroughProcesses,
+    bool isFullscreenGame) noexcept;
+
 // Binding query / manipulation helpers for UI & config
 const MouseShortcutBinding* FindPrimaryBindingForTarget(
     const std::vector<MouseShortcutBinding>& bindings,
@@ -72,12 +128,16 @@ std::wstring FormatMouseButtonName(MouseButtonTrigger btn);
 std::wstring FormatMouseTriggerDisplay(const MouseShortcutBinding& binding);
 
 // Pure state machine for arbitrary Mouse Button / Modifier + Wheel chord detection.
-// Uses pass-through mode for button down/up (0ms latency) while tracking hold state
-// internally and swallowing MouseWheel when a chord is active.
+// Supports 0ms pass-through mode (for games/middle/right) and deferred-tap mode
+// (swallows XButton1/XButton2 press and replays an atomic tap on release if no wheel chord occurred).
 class MouseChordProcessor {
 public:
-    static constexpr uintptr_t kInjectedExtraInfo = static_cast<uintptr_t>(0x4C554D414D434844ULL);
+    static constexpr uintptr_t kInjectedExtraInfo = static_cast<uintptr_t>(0x4D434844u);
     static constexpr uint64_t kMaxHoldDurationMs = 10000;
+
+    static bool IsDeferrableButton(MouseButtonTrigger btn) noexcept {
+        return btn == MouseButtonTrigger::XButton1 || btn == MouseButtonTrigger::XButton2;
+    }
 
     void SetBindings(std::vector<MouseShortcutBinding> bindings);
     const std::vector<MouseShortcutBinding>& Bindings() const noexcept { return bindings_; }
@@ -88,13 +148,17 @@ public:
     void SetBypassed(bool bypassed) noexcept;
     bool IsBypassed() const noexcept { return bypassed_; }
 
-    void Reset() noexcept;
+    void SetDeferredTapEnabled(bool enabled) noexcept;
+    bool IsDeferredTapEnabled() const noexcept { return deferredTapEnabled_; }
+
+    void Reset(bool preserveSwallowedDown = false) noexcept;
 
     MouseChordOutput ProcessEvent(const MouseChordInput& input) noexcept;
     bool CheckTimeout(uint64_t nowMs) noexcept;
 
     bool HasActiveHold() const noexcept;
     ChordButtonState GetButtonState(MouseButtonTrigger btn) const noexcept;
+    bool HasSwallowedDown(MouseButtonTrigger btn) const noexcept;
     uint32_t GetChordGeneration(MouseButtonTrigger btn) const noexcept;
 
 private:
@@ -103,6 +167,7 @@ private:
         uint64_t pressStartMs = 0;
         uint64_t pressOrder = 0;
         uint32_t generation = 0;
+        bool swallowedDown = false;
     };
 
     static constexpr size_t kButtonSlotCount = 4; // XButton1, XButton2, Middle, Right
@@ -123,6 +188,7 @@ private:
     uint32_t lastModWheelGeneration_ = 0;
     bool usesModifiers_ = false;
     bool bypassed_ = false;
+    bool deferredTapEnabled_ = false;
 };
 
 class GlobalMouseHook {
@@ -149,11 +215,32 @@ public:
     void ResetHolds() noexcept;
 
     bool HandleTimer(WPARAM timerId, uint64_t nowMs) noexcept;
-    void HandleReplayMessage(WPARAM wParam) noexcept;
+    void HandleReplayMessage(WPARAM wParam);
+    void FlushLatencyLogs();
 
-    static void ReplayButtonTap(MouseButtonTrigger btn) noexcept;
+    static UINT ReplayButtonTap(MouseButtonTrigger btn) noexcept;
+
+    using ReplayTapFn = UINT(*)(MouseButtonTrigger) noexcept;
+    void SetReplayTapFnForTest(ReplayTapFn fn) noexcept {
+        replayTapFn_ = fn ? fn : &GlobalMouseHook::ReplayButtonTap;
+    }
+    bool DispatchLowLevelMouseForTest(WPARAM wParam, const MSLLHOOKSTRUCT& ms);
+    size_t PendingReplayTraceCountForTest() const noexcept { return pendingReplayTraces_.size(); }
+    const std::vector<MouseTapLatencyRecord>& CompletedLatencyLogsForTest() const noexcept {
+        return completedLatencyLogs_;
+    }
+    int PendingGuardDownForTest(MouseButtonTrigger btn) const noexcept;
+    int PendingGuardUpForTest(MouseButtonTrigger btn) const noexcept;
 
 private:
+    struct ExpectedReplayGuard {
+        int pendingDown = 0;
+        int pendingUp = 0;
+        int64_t lastArmedQpc = 0;
+    };
+
+    bool TryConsumeExpectedReplay(MouseButtonTrigger btn, bool isDown, int64_t nowQpc) noexcept;
+    LRESULT ProcessLowLevelMouse(int nCode, WPARAM wParam, const MSLLHOOKSTRUCT* ms);
     static LRESULT CALLBACK LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lParam);
     static void CALLBACK WinEventProc(
         HWINEVENTHOOK hWinEventHook,
@@ -169,7 +256,7 @@ private:
     void SyncHooks() noexcept;
     void SyncWinEventHook() noexcept;
     void SyncWatchdogTimer() noexcept;
-    void RefreshForegroundBypass() noexcept;
+    void RefreshForegroundMode() noexcept;
 
     static GlobalMouseHook* s_instance;
 
@@ -178,7 +265,17 @@ private:
     HWINEVENTHOOK winEventHook_ = nullptr;
     TrayLowLevelMouseCallback onTrayMouseEvent_;
     MouseChordProcessor processor_;
+    MouseButtonMode buttonMode_ = MouseButtonMode::Auto;
     std::vector<std::wstring> excludedProcesses_;
+    std::vector<std::wstring> passthroughProcesses_;
+    std::array<MouseTapLatencyRecord, 4> activeTraces_{};
+    std::array<ExpectedReplayGuard, 4> replayGuards_{};
+    std::vector<MouseTapLatencyRecord> pendingReplayTraces_;
+    std::vector<MouseTapLatencyRecord> completedLatencyLogs_;
+    ReplayTapFn replayTapFn_ = &GlobalMouseHook::ReplayButtonTap;
+    uint64_t nextTraceId_ = 1;
+    int64_t qpcFreq_ = 0;
+    bool latencyLogEnabled_ = true;
     bool initialized_ = false;
     bool trayHoverRequested_ = false;
     bool watchdogTimerActive_ = false;

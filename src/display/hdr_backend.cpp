@@ -97,7 +97,7 @@ bool HdrSdrBackend::ProbeHdrActiveAndBrightness(const LUID& adapterId, uint32_t 
         info1.header.adapterId = adapterId;
         info1.header.id = targetId;
         if (DisplayConfigGetDeviceInfo(&info1.header) == ERROR_SUCCESS && info1.advancedColorEnabled) {
-            hdrActive = (ApplySdrWhiteNits(adapterId, targetId, std::clamp(currentNits, 80, 480)) == ERROR_SUCCESS);
+            hdrActive = true;
         }
     }
 

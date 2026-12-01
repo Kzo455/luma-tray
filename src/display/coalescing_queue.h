@@ -1,6 +1,7 @@
 #pragma once
 
 #include <condition_variable>
+#include <cstdint>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -10,21 +11,23 @@ namespace luma {
 struct BrightnessCommand {
     std::wstring monitorId;
     int targetBrightness = 50;
+    uint64_t seq = 0;
 };
 
 class CoalescingQueue {
 public:
-    void PushBrightness(std::wstring monitorId, int targetBrightness) {
+    void PushBrightness(std::wstring monitorId, int targetBrightness, uint64_t seq = 0) {
         {
             std::lock_guard lock(mutex_);
             for (auto& cmd : writes_) {
                 if (cmd.monitorId == monitorId) {
                     cmd.targetBrightness = targetBrightness;
+                    cmd.seq = seq;
                     cv_.notify_one();
                     return;
                 }
             }
-            writes_.push_back({std::move(monitorId), targetBrightness});
+            writes_.push_back({std::move(monitorId), targetBrightness, seq});
         }
         cv_.notify_one();
     }

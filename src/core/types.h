@@ -66,16 +66,22 @@ enum class MouseButtonTrigger : uint8_t {
 
 enum MouseModifierFlags : uint8_t {
     MouseMod_None  = 0,
-    MouseMod_Ctrl  = 1 << 0,
-    MouseMod_Alt   = 1 << 1,
-    MouseMod_Shift = 1 << 2,
-    MouseMod_Win   = 1 << 3
+    MouseMod_Ctrl  = 1u << 0u,
+    MouseMod_Alt   = 1u << 1u,
+    MouseMod_Shift = 1u << 2u,
+    MouseMod_Win   = 1u << 3u
 };
 
 enum class MouseChordTarget : uint8_t {
     None = 0,
     Brightness = 1,
     Volume = 2
+};
+
+enum class MouseButtonMode : uint8_t {
+    Auto = 0,             // Deferred-Tap for XButtons on desktop; 0ms Pass-Through in games/fullscreen
+    AlwaysDefer = 1,      // Always Deferred-Tap for XButtons (except excluded_processes)
+    AlwaysPassThrough = 2 // Always 0ms Pass-Through (legacy behavior)
 };
 
 struct MouseShortcutBinding {
@@ -110,7 +116,10 @@ struct AppConfig {
     int mouseBrightnessStep = 5;
     int mouseVolumeStep = 2;
     std::vector<MouseShortcutBinding> mouseShortcuts;
+    MouseButtonMode mouseButtonMode = MouseButtonMode::Auto;
+    bool mouseLatencyLog = true;
     std::vector<std::wstring> mouseExcludedProcesses;
+    std::vector<std::wstring> mousePassthroughProcesses;
     std::vector<HidBinding> hidBindings;
 };
 
@@ -136,6 +145,7 @@ inline constexpr UINT WM_APP_TRAY_HOVER_CHECK      = WM_APP + 7;
 inline constexpr UINT WM_APP_MOUSE_CHORD_WHEEL     = WM_APP + 8;
 inline constexpr UINT WM_APP_MOUSE_CHORD_REPLAY    = WM_APP + 9;
 inline constexpr UINT WM_APP_AUDIO_ENDPOINT_CHANGED = WM_APP + 10;
+inline constexpr UINT WM_APP_MOUSE_LATENCY_FLUSH   = WM_APP + 11;
 inline constexpr UINT WM_APP_SHOW_FLYOUT           = WM_APP + 50;
 
 inline int ClampBrightness(int val, int minVal = 0, int maxVal = 100) noexcept {

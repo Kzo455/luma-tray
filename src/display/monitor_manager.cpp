@@ -17,8 +17,35 @@ void MonitorManager::Start(HWND notifyHwnd) {
         return;
     }
     notifyHwnd_ = notifyHwnd;
+    writeFnForTest_ = {};
+    {
+        std::lock_guard lock(monitorsMutex_);
+        pendingWrites_.clear();
+        nextWriteSeq_ = 0;
+    }
     queue_.Reset();
     queue_.PushRefresh();
+    worker_ = std::thread(&MonitorManager::WorkerLoop, this);
+}
+
+void MonitorManager::StartWithTestMonitorsForTest(
+    HWND notifyHwnd,
+    std::vector<MonitorInfo> monitors,
+    WriteFnForTest writeFn)
+{
+    if (running_.exchange(true)) {
+        return;
+    }
+    notifyHwnd_ = notifyHwnd;
+    writeFnForTest_ = std::move(writeFn);
+    workerMonitors_ = monitors;
+    {
+        std::lock_guard lock(monitorsMutex_);
+        monitorsSnapshot_ = std::move(monitors);
+        pendingWrites_.clear();
+        nextWriteSeq_ = 0;
+    }
+    queue_.Reset();
     worker_ = std::thread(&MonitorManager::WorkerLoop, this);
 }
 
@@ -30,6 +57,7 @@ void MonitorManager::Stop() {
     if (worker_.joinable()) {
         worker_.join();
     }
+    writeFnForTest_ = {};
 }
 
 void MonitorManager::RequestRefresh() {
@@ -38,15 +66,39 @@ void MonitorManager::RequestRefresh() {
 }
 
 void MonitorManager::EnqueueWrites(const std::vector<BrightnessWriteOp>& ops) {
-    if (!running_) return;
+    if (!running_ || ops.empty()) return;
+    std::lock_guard lock(monitorsMutex_);
     for (const auto& op : ops) {
-        queue_.PushBrightness(op.monitorId, op.targetBrightness);
+        const int target = ClampBrightness(op.targetBrightness, 0, 100);
+        uint64_t seq = ++nextWriteSeq_;
+        if (seq == 0) {
+            seq = ++nextWriteSeq_;
+        }
+        pendingWrites_[op.monitorId] = PendingWriteState{seq, target};
+        queue_.PushBrightness(op.monitorId, target, seq);
+    }
+}
+
+void MonitorManager::ApplyPendingWritesOverlay(
+    std::vector<MonitorInfo>& monitors,
+    const std::unordered_map<std::wstring, PendingWriteState>& pending)
+{
+    if (pending.empty()) {
+        return;
+    }
+    for (auto& m : monitors) {
+        if (!m.supportsBrightness) continue;
+        if (const auto it = pending.find(m.id); it != pending.end()) {
+            m.brightness = ClampBrightness(it->second.targetBrightness, 0, 100);
+        }
     }
 }
 
 std::vector<MonitorInfo> MonitorManager::GetMonitorsSnapshot() const {
     std::lock_guard lock(monitorsMutex_);
-    return monitorsSnapshot_;
+    std::vector<MonitorInfo> snapshot = monitorsSnapshot_;
+    ApplyPendingWritesOverlay(snapshot, pendingWrites_);
+    return snapshot;
 }
 
 void MonitorManager::WorkerLoop() {
@@ -77,8 +129,15 @@ void MonitorManager::WorkerLoop() {
             PerformRefresh();
         }
 
+        bool writeReverted = false;
         for (const auto& cmd : writes) {
-            PerformWrite(cmd);
+            if (PerformWrite(cmd)) {
+                writeReverted = true;
+            }
+        }
+
+        if ((refresh || writeReverted) && notifyHwnd_ && IsWindow(notifyHwnd_)) {
+            PostMessageW(notifyHwnd_, WM_APP_MONITORS_UPDATED, 0, 0);
         }
     }
 
@@ -178,13 +237,9 @@ void MonitorManager::PerformRefresh() {
         std::lock_guard lock(monitorsMutex_);
         monitorsSnapshot_ = std::move(discovered);
     }
-
-    if (notifyHwnd_ && IsWindow(notifyHwnd_)) {
-        PostMessageW(notifyHwnd_, WM_APP_MONITORS_UPDATED, 0, 0);
-    }
 }
 
-void MonitorManager::PerformWrite(const BrightnessCommand& cmd) {
+bool MonitorManager::PerformWrite(const BrightnessCommand& cmd) {
     for (auto& m : workerMonitors_) {
         if (m.id != cmd.monitorId || !m.supportsBrightness) {
             continue;
@@ -193,32 +248,55 @@ void MonitorManager::PerformWrite(const BrightnessCommand& cmd) {
         bool ok = false;
         const int writtenBrightness = ClampBrightness(cmd.targetBrightness, 0, 100);
 
-        switch (m.backend) {
-            case BackendType::Wmi:
-                ok = wmi_.SetBrightness(m.wmiInstanceName, writtenBrightness);
-                break;
-            case BackendType::DdcCi:
-                ok = ddc_.SetBrightness(m.id, writtenBrightness);
-                break;
-            case BackendType::SdrWhiteLevel:
-                ok = HdrSdrBackend::SetBrightness(m.adapterId, m.targetId, writtenBrightness);
-                break;
-            default:
-                break;
+        if (writeFnForTest_) {
+            ok = writeFnForTest_(m, writtenBrightness);
+        } else {
+            switch (m.backend) {
+                case BackendType::Wmi:
+                    ok = wmi_.SetBrightness(m.wmiInstanceName, writtenBrightness);
+                    break;
+                case BackendType::DdcCi:
+                    ok = ddc_.SetBrightness(m.id, writtenBrightness);
+                    break;
+                case BackendType::SdrWhiteLevel:
+                    ok = HdrSdrBackend::SetBrightness(m.adapterId, m.targetId, writtenBrightness);
+                    break;
+                default:
+                    break;
+            }
         }
 
+        std::lock_guard lock(monitorsMutex_);
+        const auto pendingIt = pendingWrites_.find(m.id);
+        const bool isLatestPending = (pendingIt != pendingWrites_.end() && pendingIt->second.seq <= cmd.seq);
         if (ok) {
             m.brightness = writtenBrightness;
-            std::lock_guard lock(monitorsMutex_);
             for (auto& snap : monitorsSnapshot_) {
                 if (snap.id == m.id) {
                     snap.brightness = writtenBrightness;
                     break;
                 }
             }
+            if (isLatestPending) {
+                pendingWrites_.erase(pendingIt);
+            }
+            return false;
         }
-        break;
+
+        if (isLatestPending) {
+            pendingWrites_.erase(pendingIt);
+            return true; // Notify UI to reconcile back to actual hardware brightness
+        }
+        return false;
     }
+
+    // Monitor no longer exists or doesn't support brightness: clear stale pending write if not superseded
+    std::lock_guard lock(monitorsMutex_);
+    if (const auto pendingIt = pendingWrites_.find(cmd.monitorId);
+        pendingIt != pendingWrites_.end() && pendingIt->second.seq <= cmd.seq) {
+        pendingWrites_.erase(pendingIt);
+    }
+    return false;
 }
 
 } // namespace luma

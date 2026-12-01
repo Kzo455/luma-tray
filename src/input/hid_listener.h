@@ -27,6 +27,7 @@ struct HidDeviceReport {
     uint16_t productId = 0;
     std::wstring deviceName;
     std::vector<HidUsageEvent> events;
+    bool includesButtonState = true;
 };
 
 struct HidTriggeredAction {
@@ -133,7 +134,7 @@ private:
     void UnregisterDevices() noexcept;
     const CachedDeviceInfo* GetOrCacheDevice(HANDLE hDevice);
     void SyncRepeatTimer();
-    void AppendInspectorLog(const HidInspectorLogEntry& entry);
+    void AppendInspectorLogs(const std::vector<HidInspectorLogEntry>& entries, uint64_t nowMs);
 
     HWND hwnd_ = nullptr;
     HidInputProcessor processor_;
@@ -141,6 +142,10 @@ private:
     InspectorCallback onInspector_;
     std::unordered_map<HANDLE, CachedDeviceInfo> deviceCache_;
     std::vector<RegisteredDevice> registeredDevices_;
+    std::wstring inspectorLogPath_;
+    bool inspectorDirCreated_ = false;
+    uint64_t inspectorThrottleWindowMs_ = 0;
+    uint32_t inspectorThrottleCount_ = 0;
     bool initialized_ = false;
     bool timerActive_ = false;
 };

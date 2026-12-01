@@ -69,7 +69,13 @@ enum TrayMenuId : UINT {
     IDM_MOUSE_INVERT_BRIGHTNESS = 2141,
     IDM_MOUSE_INVERT_VOLUME = 2142,
     IDM_MOUSE_BRIGHTNESS_STEP_DEC5 = 2143,
-    IDM_MOUSE_VOLUME_STEP_DEC5 = 2144
+    IDM_MOUSE_VOLUME_STEP_DEC5 = 2144,
+
+    IDM_MOUSE_BTN_MODE_AUTO = 2145,
+    IDM_MOUSE_BTN_MODE_DEFER = 2146,
+    IDM_MOUSE_BTN_MODE_PASSTHROUGH = 2147,
+    IDM_MOUSE_TOGGLE_LATENCY_LOG = 2148,
+    IDM_MOUSE_OPEN_LATENCY_LOG = 2149
 };
 
 class WheelDeltaAccumulator {
@@ -142,11 +148,12 @@ public:
     bool GetIconRect(RECT& outRect) const;
 
     bool IsHoverTracking() const noexcept { return hoverActive_; }
-    bool HasHoverHook() const noexcept {
+    bool HasHoverHook() const {
         return hoverHook_ != nullptr ||
                (callbacks_.isExternalHoverHookActive && callbacks_.isExternalHoverHookActive());
     }
     bool IsRawMouseSinkActive() const noexcept { return rawMouseSinkActive_; }
+    bool IsInContextMenuForTest() const noexcept { return inContextMenu_; }
     bool ShouldInterceptWheelAt(POINT screenPt) const;
     bool HandleLowLevelMouseEvent(int nCode, WPARAM wParam, const MSLLHOOKSTRUCT* ms);
     bool ActivateHoverForTest(RECT iconRect, bool usingFallback = false);

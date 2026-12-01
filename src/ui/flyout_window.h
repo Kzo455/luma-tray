@@ -41,6 +41,8 @@ public:
     void OnThemeChanged();
     HWND Hwnd() const noexcept { return hwnd_; }
     UINT Dpi() const noexcept { return dpi_; }
+    int DraggingSliderIndexForTest() const noexcept { return draggingSliderIdx_; }
+    const std::wstring& DraggingMonitorIdForTest() const noexcept { return draggingMonitorId_; }
 
 private:
     struct HitRect {
@@ -54,7 +56,7 @@ private:
     void EnsureDeviceResources();
     void DiscardDeviceResources();
     void Paint();
-    void RecalcLayout(const RECT* anchorRect = nullptr, bool queryWindowDpi = true);
+    void RecalcLayout(const RECT* anchorRect = nullptr, bool queryWindowDpi = true, bool forcePlacement = false);
 
     int HitTestSlider(float dipX, float dipY) const noexcept;
     int BrightnessFromSliderX(float dipX) const noexcept;
@@ -82,6 +84,9 @@ private:
     std::vector<D2D1_RECT_F> sliderHitRects_;
 
     int draggingSliderIdx_ = -1;
+    std::wstring draggingMonitorId_;
+    int lastLayoutRowCount_ = -2;
+    UINT lastLayoutDpi_ = 0;
     int hoveredSliderIdx_ = -1;
     int hoveredButton_ = 0; // 0=none, 1=mode, 2=syncAll, 3=refresh
     int lastWheelSliderIdx_ = -1;

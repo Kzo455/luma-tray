@@ -348,6 +348,10 @@ std::wstring ConfigManager::GetInspectorLogPath() {
     return GetDefaultConfigDir() + L"\\hid_inspector.log";
 }
 
+std::wstring ConfigManager::GetMouseLatencyLogPath() {
+    return GetDefaultConfigDir() + L"\\mouse_latency.log";
+}
+
 AppConfig ConfigManager::CreateDefault() {
     AppConfig cfg{};
     cfg.syncMode = SyncMode::Absolute;
@@ -357,7 +361,10 @@ AppConfig ConfigManager::CreateDefault() {
     cfg.mouseBrightnessStep = 5;
     cfg.mouseVolumeStep = 2;
     cfg.mouseShortcuts = DefaultMouseShortcuts();
+    cfg.mouseButtonMode = MouseButtonMode::Auto;
+    cfg.mouseLatencyLog = true;
     cfg.mouseExcludedProcesses.clear();
+    cfg.mousePassthroughProcesses.clear();
     cfg.hidBindings = DefaultBindings();
     return cfg;
 }
@@ -452,6 +459,23 @@ AppConfig ConfigManager::ParseIni(const std::string& content) {
                 }
             } else if (key == "excluded_processes") {
                 cfg.mouseExcludedProcesses = ParseExcludedProcesses(val);
+            } else if (key == "button_mode") {
+                const std::string modeLow = ToLower(Trim(val));
+                if (modeLow == "auto") {
+                    cfg.mouseButtonMode = MouseButtonMode::Auto;
+                } else if (modeLow == "defer" || modeLow == "deferred" ||
+                           modeLow == "always_defer" || modeLow == "always-defer") {
+                    cfg.mouseButtonMode = MouseButtonMode::AlwaysDefer;
+                } else if (modeLow == "passthrough" || modeLow == "pass_through" ||
+                           modeLow == "pass-through" || modeLow == "always_passthrough" ||
+                           modeLow == "always_pass_through" || modeLow == "always-passthrough" ||
+                           modeLow == "always-pass-through" || modeLow == "0ms") {
+                    cfg.mouseButtonMode = MouseButtonMode::AlwaysPassThrough;
+                }
+            } else if (key == "passthrough_processes") {
+                cfg.mousePassthroughProcesses = ParseExcludedProcesses(val);
+            } else if (key == "latency_log") {
+                cfg.mouseLatencyLog = ParseBool(val, cfg.mouseLatencyLog);
             }
         } else if (currentSection == "hidbindings") {
             HidBinding b{};
@@ -521,6 +545,24 @@ std::string ConfigManager::SerializeIni(const AppConfig& config) {
         if (!firstProc) out << ",";
         out << utf8;
         firstProc = false;
+    }
+    out << "\n";
+    const char* buttonModeStr = "auto";
+    if (config.mouseButtonMode == MouseButtonMode::AlwaysDefer) {
+        buttonModeStr = "defer";
+    } else if (config.mouseButtonMode == MouseButtonMode::AlwaysPassThrough) {
+        buttonModeStr = "passthrough";
+    }
+    out << "button_mode=" << buttonModeStr << "\n";
+    out << "latency_log=" << (config.mouseLatencyLog ? 1 : 0) << "\n";
+    out << "passthrough_processes=";
+    bool firstPassthrough = true;
+    for (const auto& proc : config.mousePassthroughProcesses) {
+        const std::string utf8 = Trim(WideToUtf8(proc));
+        if (utf8.empty()) continue;
+        if (!firstPassthrough) out << ",";
+        out << utf8;
+        firstPassthrough = false;
     }
     out << "\n\n";
 

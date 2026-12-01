@@ -22,6 +22,7 @@
 #include <iostream>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -86,7 +87,10 @@ void TestConfig() {
         CHECK(def.mouseShortcuts[1].stepOverride == 0);
         CHECK(def.mouseShortcuts[1].invert == false);
     }
+    CHECK(def.mouseButtonMode == luma::MouseButtonMode::Auto);
+    CHECK(def.mouseLatencyLog == true);
     CHECK(def.mouseExcludedProcesses.empty());
+    CHECK(def.mousePassthroughProcesses.empty());
     CHECK(def.hidBindings.size() == 2);
     CHECK(def.hidBindings[0].usagePage == 0x0C && def.hidBindings[0].usage == 0x6F && def.hidBindings[0].action == luma::HidAction::BrightnessUp);
     CHECK(def.hidBindings[1].usagePage == 0x0C && def.hidBindings[1].usage == 0x70 && def.hidBindings[1].action == luma::HidAction::BrightnessDown);
@@ -167,7 +171,10 @@ void TestConfig() {
         "binding7 = wheel, brightness\n"
         "brightness_step = 0\n"
         "volume_step = 99\n"
-        "excluded_processes = Discord.exe, \"C:\\Program Files\\Game\\cs2.exe\" , , game.exe\n";
+        "button_mode = defer\n"
+        "latency_log = false\n"
+        "excluded_processes = Discord.exe, \"C:\\Program Files\\Game\\cs2.exe\" , , game.exe\n"
+        "passthrough_processes = valorant.exe, \"C:\\Games\\Overwatch\\Overwatch.exe\" , \n";
     auto mouseParsed = luma::ConfigManager::ParseIni(mouseIni);
     CHECK(mouseParsed.mouseShortcuts.size() == 5);
     if (mouseParsed.mouseShortcuts.size() == 5) {
@@ -198,11 +205,18 @@ void TestConfig() {
     }
     CHECK(mouseParsed.mouseBrightnessStep == 1); // clamped from 0
     CHECK(mouseParsed.mouseVolumeStep == 50);    // clamped from 99
+    CHECK(mouseParsed.mouseButtonMode == luma::MouseButtonMode::AlwaysDefer);
+    CHECK(mouseParsed.mouseLatencyLog == false);
     CHECK(mouseParsed.mouseExcludedProcesses.size() == 3);
     if (mouseParsed.mouseExcludedProcesses.size() == 3) {
         CHECK(mouseParsed.mouseExcludedProcesses[0] == L"Discord.exe");
         CHECK(mouseParsed.mouseExcludedProcesses[1] == L"C:\\Program Files\\Game\\cs2.exe");
         CHECK(mouseParsed.mouseExcludedProcesses[2] == L"game.exe");
+    }
+    CHECK(mouseParsed.mousePassthroughProcesses.size() == 2);
+    if (mouseParsed.mousePassthroughProcesses.size() == 2) {
+        CHECK(mouseParsed.mousePassthroughProcesses[0] == L"valorant.exe");
+        CHECK(mouseParsed.mousePassthroughProcesses[1] == L"C:\\Games\\Overwatch\\Overwatch.exe");
     }
 
     const std::string mouseSer = luma::ConfigManager::SerializeIni(mouseParsed);
@@ -217,7 +231,26 @@ void TestConfig() {
     }
     CHECK(mouseReparsed.mouseBrightnessStep == 1);
     CHECK(mouseReparsed.mouseVolumeStep == 50);
+    CHECK(mouseReparsed.mouseButtonMode == luma::MouseButtonMode::AlwaysDefer);
+    CHECK(mouseReparsed.mouseLatencyLog == false);
     CHECK(mouseReparsed.mouseExcludedProcesses == mouseParsed.mouseExcludedProcesses);
+    CHECK(mouseReparsed.mousePassthroughProcesses == mouseParsed.mousePassthroughProcesses);
+
+    // button_mode roundtrip for passthrough & auto + aliases + invalid fallback
+    auto ptModeCfg = luma::ConfigManager::ParseIni("[MouseShortcuts]\nbutton_mode=passthrough\n");
+    CHECK(ptModeCfg.mouseButtonMode == luma::MouseButtonMode::AlwaysPassThrough);
+    auto ptModeReparsed = luma::ConfigManager::ParseIni(luma::ConfigManager::SerializeIni(ptModeCfg));
+    CHECK(ptModeReparsed.mouseButtonMode == luma::MouseButtonMode::AlwaysPassThrough);
+
+    CHECK(luma::ConfigManager::ParseIni("[MouseShortcuts]\nbutton_mode=always-defer\n").mouseButtonMode ==
+          luma::MouseButtonMode::AlwaysDefer);
+    CHECK(luma::ConfigManager::ParseIni("[MouseShortcuts]\nbutton_mode=always_pass_through\n").mouseButtonMode ==
+          luma::MouseButtonMode::AlwaysPassThrough);
+    CHECK(luma::ConfigManager::ParseIni("[MouseShortcuts]\nbutton_mode=always-pass-through\n").mouseButtonMode ==
+          luma::MouseButtonMode::AlwaysPassThrough);
+
+    auto autoModeCfg = luma::ConfigManager::ParseIni("[MouseShortcuts]\nbutton_mode=unknown_value\n");
+    CHECK(autoModeCfg.mouseButtonMode == luma::MouseButtonMode::Auto);
 
     // Explicit disabled mouse binding roundtrips cleanly as empty
     auto disabledMouseCfg = luma::ConfigManager::ParseIni("[MouseShortcuts]\nbinding0=none,none\n");
@@ -450,6 +483,36 @@ void TestHidProcessorRepeatAndCustom() {
     CHECK(luma::HidListener::DecodeRawUsageValue(0x01u, -127, 8) == 1);
     CHECK(luma::HidListener::DecodeRawUsageValue(0xFFFEu, -32768, 16) == -2);
     CHECK(luma::HidListener::DecodeRawUsageValue(0xFFu, 0, 8) == 255);
+
+    // 7. Shared reportId with both button and value usages: release report with value events must release held button
+    {
+        luma::HidDeviceReport pressShared{};
+        pressShared.deviceKey = 200;
+        pressShared.reportId = 1;
+        pressShared.includesButtonState = true;
+        pressShared.events.push_back({0x0C, 0x6F, 1, 0, 1, true, true});
+        pressShared.events.push_back({0x01, 0x37, 0, -127, 127, false, false});
+        CHECK(proc.ProcessReport(pressShared, 20000).size() == 1);
+        CHECK(proc.HasHeldDevices());
+
+        // Value-only packet on a report that explicitly does NOT carry button state must NOT release
+        luma::HidDeviceReport valueNoButtons{};
+        valueNoButtons.deviceKey = 200;
+        valueNoButtons.reportId = 1;
+        valueNoButtons.includesButtonState = false;
+        valueNoButtons.events.push_back({0x01, 0x37, 0, -127, 127, false, false});
+        CHECK(proc.ProcessReport(valueNoButtons, 20020).empty());
+        CHECK(proc.HasHeldDevices());
+
+        // Release report on shared reportId containing value usage and 0 pressed buttons MUST release
+        luma::HidDeviceReport releaseShared{};
+        releaseShared.deviceKey = 200;
+        releaseShared.reportId = 1;
+        releaseShared.includesButtonState = true;
+        releaseShared.events.push_back({0x01, 0x37, 0, -127, 127, false, false});
+        CHECK(proc.ProcessReport(releaseShared, 20050).empty());
+        CHECK(!proc.HasHeldDevices());
+    }
 }
 
 void TestCoalescingQueue() {
@@ -502,6 +565,13 @@ void TestDisplayTopologyAndWmiMatching() {
     CHECK(!luma::WmiBackend::MatchesDevicePath(
         L"DISPLAY\\BOE08B4\\4&1a2b3c&0&UID8388688_0",
         L"\\\\?\\DISPLAY#DELA1B2#5&9999&0&UID1234#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}"));
+    // Regression: no bidirectional substring collision (UID8 vs UID80) and no _digits stripping on devicePath
+    CHECK(!luma::WmiBackend::MatchesDevicePath(
+        L"DISPLAY\\BOE08B4\\4&1a2b3c&0&UID8_0",
+        L"\\\\?\\DISPLAY#BOE08B4#4&1a2b3c&0&UID80#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}"));
+    CHECK(!luma::WmiBackend::MatchesDevicePath(
+        L"DISPLAY\\BOE08B4\\4&1a2b3c&0&UID8_0",
+        L"\\\\?\\DISPLAY#BOE08B4#4&1a2b3c&0&UID8_1#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}"));
     CHECK(!luma::WmiBackend::MatchesDevicePath(L"", L"\\\\?\\DISPLAY#BOE08B4#1"));
 
     CHECK(luma::DisplayTopology::IsInternalOutputTechnology(DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INTERNAL));
@@ -814,9 +884,67 @@ void TestFlyoutWindowDpiAndLayout() {
     flyout.UpdateData({}, cfg);
     CHECK(flyout.IsVisible());
 
+    // Regression: mid-drag monitor reordering/removal preserves dragged monitor ID and never leaks SetCapture
+    {
+        auto threeMons = MakeTestMonitors(50, 60, 70);
+        flyout.UpdateData(threeMons, cfg);
+        const RECT rcDrag{};
+        (void)rcDrag;
+        const float dragScale = static_cast<float>(flyout.Dpi()) / 96.0f;
+        const float row1CenterY = (52.0f + 72.0f + 46.0f) * dragScale;
+        const float midSliderX = 190.0f * dragScale;
+        SendMessageW(flyout.Hwnd(), WM_LBUTTONDOWN, MK_LBUTTON,
+                     MAKELPARAM(static_cast<int>(std::lround(midSliderX)),
+                                static_cast<int>(std::lround(row1CenterY))));
+        CHECK(flyout.DraggingSliderIndexForTest() == 1);
+        CHECK(flyout.DraggingMonitorIdForTest() == L"EXT_DDC");
+        CHECK(GetCapture() == flyout.Hwnd());
+
+        // Remove earlier monitor (INTERNAL) while dragging EXT_DDC -> index shifts 1 -> 0, target stays EXT_DDC
+        flyout.UpdateData({threeMons[1], threeMons[2]}, cfg);
+        CHECK(flyout.DraggingSliderIndexForTest() == 0);
+        CHECK(flyout.DraggingMonitorIdForTest() == L"EXT_DDC");
+        lastMonId.clear();
+        SendMessageW(flyout.Hwnd(), WM_MOUSEMOVE, MK_LBUTTON,
+                     MAKELPARAM(static_cast<int>(std::lround(midSliderX + 10.0f * dragScale)),
+                                static_cast<int>(std::lround(row1CenterY))));
+        CHECK(lastMonId == L"EXT_DDC");
+
+        // Remove dragged monitor (EXT_DDC) mid-drag -> clears drag state & releases SetCapture
+        flyout.UpdateData({threeMons[2]}, cfg);
+        CHECK(flyout.DraggingSliderIndexForTest() == -1);
+        CHECK(flyout.DraggingMonitorIdForTest().empty());
+        CHECK(GetCapture() != flyout.Hwnd());
+
+        // WM_CAPTURECHANGED clears drag state cleanly
+        flyout.UpdateData(threeMons, cfg);
+        SendMessageW(flyout.Hwnd(), WM_LBUTTONDOWN, MK_LBUTTON,
+                     MAKELPARAM(static_cast<int>(std::lround(midSliderX)),
+                                static_cast<int>(std::lround(row1CenterY))));
+        CHECK(flyout.DraggingSliderIndexForTest() == 1);
+        SendMessageW(flyout.Hwnd(), WM_CAPTURECHANGED, 0, 0);
+        CHECK(flyout.DraggingSliderIndexForTest() == -1);
+        CHECK(flyout.DraggingMonitorIdForTest().empty());
+        if (GetCapture() == flyout.Hwnd()) {
+            ReleaseCapture();
+        }
+    }
+
     flyout.Hide();
     CHECK(!flyout.IsVisible());
+
+    // Regression: WM_CLOSE (e.g. Alt+F4) hides flyout instead of destroying its HWND
+    flyout.ShowNearAnchor(&anchor);
+    CHECK(flyout.IsVisible());
+    SendMessageW(flyout.Hwnd(), WM_CLOSE, 0, 0);
+    CHECK(!flyout.IsVisible());
+    CHECK(IsWindow(flyout.Hwnd()) != FALSE);
+    flyout.ShowNearAnchor(&anchor);
+    CHECK(flyout.IsVisible());
+    flyout.Hide();
+
     flyout.Shutdown();
+    CHECK(flyout.Hwnd() == nullptr);
 }
 
 void TestHidListenerRegisterUnregister() {
@@ -884,6 +1012,124 @@ void TestMonitorManagerLiveRefresh() {
     }
 
     mgr.Stop();
+    DestroyWindow(hwnd);
+    UnregisterClassW(wc.lpszClassName, hInst);
+}
+
+void TestMonitorManagerWorkerWriteFailureAndSeqRace() {
+    HINSTANCE hInst = GetModuleHandleW(nullptr);
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = DefWindowProcW;
+    wc.hInstance = hInst;
+    wc.lpszClassName = L"LumaTray_TestMgrWriteHost";
+    RegisterClassExW(&wc);
+
+    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, hInst, nullptr);
+    CHECK(hwnd != nullptr);
+
+    auto waitForUpdateMsg = [&](DWORD timeoutMs) -> bool {
+        const ULONGLONG deadline = GetTickCount64() + timeoutMs;
+        while (GetTickCount64() < deadline) {
+            MSG msg{};
+            while (PeekMessageW(&msg, hwnd, 0, 0, PM_REMOVE)) {
+                if (msg.message == luma::WM_APP_MONITORS_UPDATED) {
+                    return true;
+                }
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            Sleep(10);
+        }
+        return false;
+    };
+
+    // 1. Hardware write failure (ok == false) reverts pending write and notifies UI via WM_APP_MONITORS_UPDATED
+    {
+        std::atomic<bool> allowWrite{true};
+        std::atomic<int> writeCalls{0};
+        luma::MonitorManager mgr;
+        mgr.StartWithTestMonitorsForTest(
+            hwnd,
+            MakeTestMonitors(50, 40, 60),
+            [&](const luma::MonitorInfo&, int) {
+                ++writeCalls;
+                return allowWrite.load();
+            });
+
+        // Successful write updates snapshot cleanly without posting revert notification
+        mgr.EnqueueWrites({{L"EXT_DDC", 75, luma::BackendType::DdcCi}});
+        const ULONGLONG okDeadline = GetTickCount64() + 2000;
+        while (writeCalls.load() < 1 && GetTickCount64() < okDeadline) {
+            Sleep(10);
+        }
+        Sleep(30);
+        CHECK(writeCalls.load() == 1);
+        auto snapOk = mgr.GetMonitorsSnapshot();
+        CHECK(snapOk[1].brightness == 75);
+        CHECK(!waitForUpdateMsg(50));
+
+        // Failing write (ok == false) clears pending write, notifies UI, and reverts snapshot back to 75
+        allowWrite.store(false);
+        mgr.EnqueueWrites({{L"EXT_DDC", 20, luma::BackendType::DdcCi}});
+        CHECK(waitForUpdateMsg(2000));
+        CHECK(writeCalls.load() == 2);
+        auto snapFail = mgr.GetMonitorsSnapshot();
+        CHECK(snapFail[1].brightness == 75);
+
+        mgr.Stop();
+    }
+
+    // 2. Concurrent superseding write (seq race): newer EnqueueWrites while slow first write fails
+    //    must preserve the newer pending target in GetMonitorsSnapshot() until the newer write finishes.
+    {
+        std::atomic<int> callNum{0};
+        std::atomic<bool> enteredFirst{false};
+        std::atomic<bool> releaseFirst{false};
+        int observedDuringRace = -1;
+
+        luma::MonitorManager mgr;
+        mgr.StartWithTestMonitorsForTest(
+            hwnd,
+            MakeTestMonitors(50, 40, 60),
+            [&](const luma::MonitorInfo&, int target) {
+                const int n = ++callNum;
+                if (n == 1) {
+                    enteredFirst.store(true);
+                    while (!releaseFirst.load()) {
+                        Sleep(5);
+                    }
+                    return false; // First write (70) fails!
+                }
+                return target == 90; // Second write (90) succeeds!
+            });
+
+        mgr.EnqueueWrites({{L"EXT_DDC", 70, luma::BackendType::DdcCi}});
+        const ULONGLONG enterDeadline = GetTickCount64() + 2000;
+        while (!enteredFirst.load() && GetTickCount64() < enterDeadline) {
+            Sleep(5);
+        }
+        CHECK(enteredFirst.load());
+
+        // Supersede while first write is in flight
+        mgr.EnqueueWrites({{L"EXT_DDC", 90, luma::BackendType::DdcCi}});
+        releaseFirst.store(true);
+
+        // Give worker time to complete both writes and check snapshot stays 90
+        const ULONGLONG doneDeadline = GetTickCount64() + 2000;
+        while (callNum.load() < 2 && GetTickCount64() < doneDeadline) {
+            Sleep(10);
+        }
+        Sleep(30);
+        observedDuringRace = mgr.GetMonitorsSnapshot()[1].brightness;
+        CHECK(callNum.load() == 2);
+        CHECK(observedDuringRace == 90);
+        // First write failure was superseded so it must NOT have posted a spurious revert notification
+        CHECK(!waitForUpdateMsg(50));
+
+        mgr.Stop();
+    }
+
     DestroyWindow(hwnd);
     UnregisterClassW(wc.lpszClassName, hInst);
 }
@@ -1102,23 +1348,37 @@ void TestTrayWheelAndDeltaSync() {
         CHECK(!tray.IsHoverTracking());
         CHECK(!tray.HasHoverHook());
         CHECK(!tray.IsRawMouseSinkActive());
+        // Post-shutdown safety: hwnd_ & callbacks_ cleared
+        wheelDeltas.clear();
+        CHECK(!tray.ActivateHoverForTest(iconRect, false));
+        tray.HandleWheelMessage(MAKEWPARAM(0, static_cast<WORD>(WHEEL_DELTA)));
+        CHECK(wheelDeltas.empty());
 
         // 4. Raw mouse fallback when foreground is higher integrity (e.g. Task Manager) or hook is unavailable
         wheelDeltas.clear();
-        const bool fallbackHoverActivated = tray.ActivateHoverForTest(iconRect, false);
+        luma::TrayIcon rawTray;
+        luma::TrayIcon::Callbacks rawCb{};
+        rawCb.onMouseWheel = [&](int delta) {
+            wheelDeltas.push_back(delta);
+        };
+        rawCb.canInterceptWheelAt = [&](POINT pt) {
+            return !(blockZone && pt.x == 115 && pt.y == 115);
+        };
+        rawTray.Initialize(hInst, hwnd, std::move(rawCb));
+        const bool fallbackHoverActivated = rawTray.ActivateHoverForTest(iconRect, false);
         CHECK(fallbackHoverActivated);
         if (fallbackHoverActivated) {
-            CHECK(tray.HasHoverHook());
+            CHECK(rawTray.HasHoverHook());
             RAWMOUSE rmUp{};
             rmUp.usButtonFlags = RI_MOUSE_WHEEL;
             rmUp.usButtonData = static_cast<USHORT>(static_cast<short>(WHEEL_DELTA));
 
             // When WH_MOUSE_LL is active and foreground is NOT higher integrity, WM_INPUT must NOT double-step
-            CHECK(!tray.HandleRawMouseData(rmUp, POINT{110, 110}, false, false));
+            CHECK(!rawTray.HandleRawMouseData(rmUp, POINT{110, 110}, false, false));
             CHECK(wheelDeltas.empty());
 
             // When foreground IS higher integrity (UIPI blocks WH_MOUSE_LL), raw mouse fallback handles it
-            CHECK(tray.HandleRawMouseData(rmUp, POINT{110, 110}, true, false));
+            CHECK(rawTray.HandleRawMouseData(rmUp, POINT{110, 110}, true, false));
             CHECK(wheelDeltas.size() == 1);
             if (wheelDeltas.size() == 1) {
                 CHECK(wheelDeltas[0] == 5);
@@ -1127,42 +1387,111 @@ void TestTrayWheelAndDeltaSync() {
             RAWMOUSE rmDown{};
             rmDown.usButtonFlags = RI_MOUSE_WHEEL;
             rmDown.usButtonData = static_cast<USHORT>(static_cast<short>(-WHEEL_DELTA));
-            CHECK(tray.HandleRawMouseData(rmDown, POINT{110, 110}, true, false));
+            CHECK(rawTray.HandleRawMouseData(rmDown, POINT{110, 110}, true, false));
             CHECK(wheelDeltas.size() == 2);
             if (wheelDeltas.size() == 2) {
                 CHECK(wheelDeltas[1] == -5);
             }
 
             // Outside rect, blocked zone, non-wheel button, or zero delta are ignored
-            CHECK(!tray.HandleRawMouseData(rmUp, POINT{200, 200}, true, false));
+            CHECK(!rawTray.HandleRawMouseData(rmUp, POINT{200, 200}, true, false));
             blockZone = true;
-            CHECK(!tray.HandleRawMouseData(rmUp, POINT{115, 115}, true, false));
+            CHECK(!rawTray.HandleRawMouseData(rmUp, POINT{115, 115}, true, false));
             blockZone = false;
 
             RAWMOUSE rmBtn{};
             rmBtn.usButtonFlags = RI_MOUSE_LEFT_BUTTON_DOWN;
-            CHECK(!tray.HandleRawMouseData(rmBtn, POINT{110, 110}, true, false));
+            CHECK(!rawTray.HandleRawMouseData(rmBtn, POINT{110, 110}, true, false));
 
             RAWMOUSE rmZero{};
             rmZero.usButtonFlags = RI_MOUSE_WHEEL;
             rmZero.usButtonData = 0;
-            CHECK(!tray.HandleRawMouseData(rmZero, POINT{110, 110}, true, false));
+            CHECK(!rawTray.HandleRawMouseData(rmZero, POINT{110, 110}, true, false));
 
             // When hoverHook_ is unavailable (disabled/failed), raw mouse fallback works even at same IL
-            tray.DisableHoverHookForTest();
-            CHECK(!tray.HasHoverHook());
-            CHECK(tray.HandleRawMouseData(rmUp, POINT{110, 110}, false, false));
+            rawTray.DisableHoverHookForTest();
+            CHECK(!rawTray.HasHoverHook());
+            CHECK(rawTray.HandleRawMouseData(rmUp, POINT{110, 110}, false, false));
             CHECK(wheelDeltas.size() == 3);
             if (wheelDeltas.size() == 3) {
                 CHECK(wheelDeltas[2] == 5);
             }
         }
 
-        tray.Shutdown();
-        CHECK(!tray.IsHoverTracking());
-        CHECK(!tray.HasHoverHook());
-        CHECK(!tray.IsRawMouseSinkActive());
+        rawTray.Shutdown();
+        CHECK(!rawTray.IsHoverTracking());
+        CHECK(!rawTray.HasHoverHook());
+        CHECK(!rawTray.IsRawMouseSinkActive());
         DestroyWindow(hwnd);
+        UnregisterClassW(wc.lpszClassName, hInst);
+    }
+
+    // 5. Context menu modal loop reentrancy guard & Shutdown()/EndMenu() safety
+    {
+        HINSTANCE hInst = GetModuleHandleW(nullptr);
+        struct MenuTestState {
+            luma::TrayIcon tray;
+            luma::AppConfig cfg = luma::ConfigManager::CreateDefault();
+            int startupQueries = 0;
+            int menuCommands = 0;
+            bool timerFired = false;
+            bool sawInContextMenu = false;
+        } state;
+
+        auto menuWndProc = [](HWND h, UINT msg, WPARAM wp, LPARAM lp) -> LRESULT {
+            if (msg == WM_NCCREATE) {
+                const auto* cs = reinterpret_cast<const CREATESTRUCTW*>(lp);
+                SetWindowLongPtrW(h, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+                return TRUE;
+            }
+            auto* st = reinterpret_cast<MenuTestState*>(GetWindowLongPtrW(h, GWLP_USERDATA));
+            if (st && msg == WM_TIMER && wp == 8888) {
+                KillTimer(h, 8888);
+                st->timerFired = true;
+                st->sawInContextMenu = st->tray.IsInContextMenuForTest();
+                // Reentrant WM_CONTEXTMENU while menu is open must be ignored without querying startup again
+                st->tray.HandleTrayMessage(0, WM_CONTEXTMENU, st->cfg, false);
+                // Shutdown inside modal TrackPopupMenuEx must call EndMenu() and clear callbacks
+                st->tray.Shutdown();
+                return 0;
+            }
+            return DefWindowProcW(h, msg, wp, lp);
+        };
+
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = menuWndProc;
+        wc.hInstance = hInst;
+        wc.lpszClassName = L"LumaTray_TestMenuHost";
+        RegisterClassExW(&wc);
+
+        HWND menuHwnd = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, L"", WS_POPUP,
+                                        0, 0, 1, 1, nullptr, nullptr, hInst, &state);
+        CHECK(menuHwnd != nullptr);
+
+        luma::TrayIcon::Callbacks mcb{};
+        mcb.isStartupEnabled = [&]() {
+            ++state.startupQueries;
+            return false;
+        };
+        mcb.onMenuCommand = [&](UINT) {
+            ++state.menuCommands;
+        };
+        (void)state.tray.Initialize(hInst, menuHwnd, std::move(mcb));
+
+        SetTimer(menuHwnd, 8888, 25, nullptr);
+        state.tray.HandleTrayMessage(0, WM_CONTEXTMENU, state.cfg, false);
+        KillTimer(menuHwnd, 8888);
+
+        CHECK(!state.tray.IsInContextMenuForTest());
+        CHECK(state.menuCommands == 0);
+        if (state.timerFired) {
+            CHECK(state.sawInContextMenu);
+            CHECK(state.startupQueries == 1);
+        }
+
+        state.tray.Shutdown();
+        DestroyWindow(menuHwnd);
         UnregisterClassW(wc.lpszClassName, hInst);
     }
 }
@@ -1296,6 +1625,27 @@ void TestElevationUipiAndStartupHelpers() {
     CHECK(!luma::StartupManager::IsScheduledTaskEnabled(L""));
     CHECK(!luma::StartupManager::IsScheduledTaskEnabled(L"LumaTray_UnitTest_NonExistent_9F2A"));
     CHECK(!luma::StartupManager::SetScheduledTaskEnabled(true, L""));
+
+    // StartupManager path validation
+    CHECK(luma::StartupManager::MatchesExecutablePath(
+        L"\"C:\\Program Files\\LumaTray\\luma-tray.exe\"",
+        L"c:\\program files\\lumatray\\luma-tray.exe"));
+    CHECK(luma::StartupManager::MatchesExecutablePath(
+        L"\"C:\\Program Files\\LumaTray\\luma-tray.exe\" --minimized",
+        L"C:\\Program Files\\LumaTray\\luma-tray.exe"));
+    CHECK(luma::StartupManager::MatchesExecutablePath(
+        L"C:\\Program Files\\LumaTray\\luma-tray.exe",
+        L"C:\\Program Files\\LumaTray\\luma-tray.exe"));
+    CHECK(luma::StartupManager::MatchesExecutablePath(
+        L"C:\\LumaTray\\luma-tray.exe --arg",
+        L"C:\\LumaTray\\luma-tray.exe"));
+    CHECK(!luma::StartupManager::MatchesExecutablePath(
+        L"\"C:\\OtherFolder\\luma-tray.exe\"",
+        L"C:\\Program Files\\LumaTray\\luma-tray.exe"));
+    CHECK(!luma::StartupManager::MatchesExecutablePath(
+        L"\"C:\\Program Files\\LumaTray\\luma-tray.exe",
+        L"C:\\Program Files\\LumaTray\\luma-tray.exe"));
+    CHECK(!luma::StartupManager::MatchesExecutablePath(L"", L"C:\\luma-tray.exe"));
 }
 
 void TestMouseChordProcessorAndExcludedProcesses() {
@@ -1680,6 +2030,279 @@ void TestMouseChordProcessorAndExcludedProcesses() {
         CHECK(!luma::IsProcessPathExcluded(L"", excluded));
         CHECK(!luma::IsProcessPathExcluded(L"C:\\Discord.exe", {}));
     }
+
+    // 9. Deferred-Tap mode for XButton1/XButton2 (desktop) & pass-through for Middle/Right/Games
+    {
+        MouseChordProcessor proc;
+        proc.SetBindings(defaultBindings);
+        proc.SetDeferredTapEnabled(true);
+        CHECK(proc.IsDeferredTapEnabled());
+        CHECK(MouseChordProcessor::IsDeferrableButton(MouseButtonTrigger::XButton1));
+        CHECK(MouseChordProcessor::IsDeferrableButton(MouseButtonTrigger::XButton2));
+        CHECK(!MouseChordProcessor::IsDeferrableButton(MouseButtonTrigger::Middle));
+        CHECK(!MouseChordProcessor::IsDeferrableButton(MouseButtonTrigger::Right));
+
+        // 9a. Tap X1 without scrolling -> swallow DOWN, swallow UP, replay X1 immediately on UP
+        auto d1 = proc.ProcessEvent({MouseChordEventType::ButtonDown, MouseButtonTrigger::XButton1, 0, 1000, 0});
+        CHECK(d1.swallow);
+        CHECK(d1.replayTap == MouseButtonTrigger::None);
+        CHECK(proc.GetButtonState(MouseButtonTrigger::XButton1) == ChordButtonState::Pending);
+
+        // Injected replay events (kInjectedExtraInfo) must pass straight through cleanly
+        auto injDown = proc.ProcessEvent({MouseChordEventType::ButtonDown, MouseButtonTrigger::XButton1, 0, 1010, MouseChordProcessor::kInjectedExtraInfo});
+        auto injUp = proc.ProcessEvent({MouseChordEventType::ButtonUp, MouseButtonTrigger::XButton1, 0, 1011, MouseChordProcessor::kInjectedExtraInfo});
+        CHECK(!injDown.swallow);
+        CHECK(injDown.replayTap == MouseButtonTrigger::None);
+        CHECK(!injUp.swallow);
+        CHECK(injUp.replayTap == MouseButtonTrigger::None);
+        CHECK(proc.GetButtonState(MouseButtonTrigger::XButton1) == ChordButtonState::Pending);
+
+        auto u1 = proc.ProcessEvent({MouseChordEventType::ButtonUp, MouseButtonTrigger::XButton1, 0, 1050, 0});
+        CHECK(u1.swallow);
+        CHECK(u1.replayTap == MouseButtonTrigger::XButton1);
+        CHECK(proc.GetButtonState(MouseButtonTrigger::XButton1) == ChordButtonState::Idle);
+        CHECK(!proc.HasActiveHold());
+
+        // 9b. Tap X2 without scrolling -> swallow DOWN, swallow UP, replay X2 immediately on UP
+        auto d2 = proc.ProcessEvent({MouseChordEventType::ButtonDown, MouseButtonTrigger::XButton2, 0, 1100, 0});
+        CHECK(d2.swallow);
+        auto u2 = proc.ProcessEvent({MouseChordEventType::ButtonUp, MouseButtonTrigger::XButton2, 0, 1130, 0});
+        CHECK(u2.swallow);
+        CHECK(u2.replayTap == MouseButtonTrigger::XButton2);
+        CHECK(!proc.HasActiveHold());
+
+        // 9c. Hold X1 + Wheel + release X1 -> swallow DOWN, WHEEL, UP, NO replayTap (no Back navigation)
+        auto dc1 = proc.ProcessEvent({MouseChordEventType::ButtonDown, MouseButtonTrigger::XButton1, 0, 2000, 0});
+        CHECK(dc1.swallow);
+        auto wc1 = proc.ProcessEvent({MouseChordEventType::MouseWheel, MouseButtonTrigger::None, WHEEL_DELTA, 2020, 0});
+        CHECK(wc1.swallow);
+        CHECK(wc1.wheelTarget == MouseChordTarget::Brightness);
+        CHECK(proc.GetButtonState(MouseButtonTrigger::XButton1) == ChordButtonState::ChordActive);
+        auto uc1 = proc.ProcessEvent({MouseChordEventType::ButtonUp, MouseButtonTrigger::XButton1, 0, 2080, 0});
+        CHECK(uc1.swallow);
+        CHECK(uc1.replayTap == MouseButtonTrigger::None);
+        CHECK(proc.GetButtonState(MouseButtonTrigger::XButton1) == ChordButtonState::Idle);
+
+        // Hold X2 + Wheel + release X2 -> swallow DOWN, WHEEL, UP, NO replayTap (no Forward navigation)
+        auto dc2 = proc.ProcessEvent({MouseChordEventType::ButtonDown, MouseButtonTrigger::XButton2, 0, 2100, 0});
+        CHECK(dc2.swallow);
+        auto wc2 = proc.ProcessEvent({MouseChordEventType::MouseWheel, MouseButtonTrigger::None, -WHEEL_DELTA, 2120, 0});
+        CHECK(wc2.swallow);
+        CHECK(wc2.wheelTarget == MouseChordTarget::Volume);
+        auto uc2 = proc.ProcessEvent({MouseChordEventType::ButtonUp, MouseButtonTrigger::XButton2, 0, 2160, 0});
+        CHECK(uc2.swallow);
+        CHECK(uc2.replayTap == MouseButtonTrigger::None);
+
+        // 9d. Middle & Right stay 0ms Pass-Through even when DeferredTapEnabled is true
+        MouseChordProcessor mrProc;
+        mrProc.SetBindings({
+            {MouseButtonTrigger::Middle, luma::MouseMod_None, MouseChordTarget::Brightness, 0, false},
+            {MouseButtonTrigger::Right,  luma::MouseMod_None, MouseChordTarget::Volume, 0, false},
+        });
+        mrProc.SetDeferredTapEnabled(true);
+        auto md = mrProc.ProcessEvent({MouseChordEventType::ButtonDown, MouseButtonTrigger::Middle, 0, 3000, 0});
+        CHECK(!md.swallow);
+        auto mu = mrProc.ProcessEvent({MouseChordEventType::ButtonUp, MouseButtonTrigger::Middle, 0, 3020, 0});
+        CHECK(!mu.swallow);
+        CHECK(mu.replayTap == MouseButtonTrigger::None);
+
+        auto rd = mrProc.ProcessEvent({MouseChordEventType::ButtonDown, MouseButtonTrigger::Right, 0, 3100, 0});
+        CHECK(!rd.swallow);
+        auto rw = mrProc.ProcessEvent({MouseChordEventType::MouseWheel, MouseButtonTrigger::None, WHEEL_DELTA, 3110, 0});
+        CHECK(rw.swallow);
+        CHECK(rw.wheelTarget == MouseChordTarget::Volume);
+        auto ru = mrProc.ProcessEvent({MouseChordEventType::ButtonUp, MouseButtonTrigger::Right, 0, 3130, 0});
+        CHECK(!ru.swallow);
+        CHECK(ru.replayTap == MouseButtonTrigger::None);
+
+        // 9e. 10s safety timeout in Deferred-Tap mode resets hold state while preserving swallowedDown
+        // so the orphaned ButtonUp is swallowed without replaying a late tap or leaking WM_XBUTTONUP
+        auto dt = proc.ProcessEvent({MouseChordEventType::ButtonDown, MouseButtonTrigger::XButton1, 0, 4000, 0});
+        CHECK(dt.swallow);
+        CHECK(proc.CheckTimeout(14000));
+        CHECK(!proc.HasActiveHold());
+        CHECK(proc.HasSwallowedDown(MouseButtonTrigger::XButton1));
+        auto ut = proc.ProcessEvent({MouseChordEventType::ButtonUp, MouseButtonTrigger::XButton1, 0, 14050, 0});
+        CHECK(ut.swallow);
+        CHECK(ut.replayTap == MouseButtonTrigger::None);
+        CHECK(!proc.HasSwallowedDown(MouseButtonTrigger::XButton1));
+        // Any further ButtonUp passes through cleanly
+        auto ut2 = proc.ProcessEvent({MouseChordEventType::ButtonUp, MouseButtonTrigger::XButton1, 0, 14080, 0});
+        CHECK(!ut2.swallow);
+        CHECK(ut2.replayTap == MouseButtonTrigger::None);
+
+        // Reset(true) preserves swallowedDown (e.g. power suspend/resume); Reset(false) clears it
+        CHECK(proc.ProcessEvent({MouseChordEventType::ButtonDown, MouseButtonTrigger::XButton2, 0, 4200, 0}).swallow);
+        proc.Reset(true);
+        CHECK(!proc.HasActiveHold());
+        CHECK(proc.HasSwallowedDown(MouseButtonTrigger::XButton2));
+        auto uReset = proc.ProcessEvent({MouseChordEventType::ButtonUp, MouseButtonTrigger::XButton2, 0, 4250, 0});
+        CHECK(uReset.swallow);
+        CHECK(uReset.replayTap == MouseButtonTrigger::None);
+        CHECK(!proc.HasSwallowedDown(MouseButtonTrigger::XButton2));
+
+        // Missed ButtonUp after timeout + new ButtonDown that does NOT match bindings clears stale swallowedDown
+        {
+            MouseChordProcessor modTimeoutProc;
+            modTimeoutProc.SetBindings({
+                {MouseButtonTrigger::XButton1, luma::MouseMod_Ctrl, MouseChordTarget::Brightness, 5, false},
+            });
+            modTimeoutProc.SetDeferredTapEnabled(true);
+            CHECK(modTimeoutProc.ProcessEvent({MouseChordEventType::ButtonDown, MouseButtonTrigger::XButton1, 0, 1000, 0, luma::MouseMod_Ctrl}).swallow);
+            CHECK(modTimeoutProc.CheckTimeout(11000));
+            CHECK(modTimeoutProc.HasSwallowedDown(MouseButtonTrigger::XButton1));
+            // Suppose ButtonUp was lost; next press is bare X1 (no matching binding) -> must clear stale swallowedDown!
+            auto bareNextDown = modTimeoutProc.ProcessEvent({MouseChordEventType::ButtonDown, MouseButtonTrigger::XButton1, 0, 12000, 0, luma::MouseMod_None});
+            CHECK(!bareNextDown.swallow);
+            CHECK(!modTimeoutProc.HasSwallowedDown(MouseButtonTrigger::XButton1));
+            auto bareNextUp = modTimeoutProc.ProcessEvent({MouseChordEventType::ButtonUp, MouseButtonTrigger::XButton1, 0, 12050, 0, luma::MouseMod_None});
+            CHECK(!bareNextUp.swallow);
+        }
+
+        // 9f. Mid-hold mode switch (true -> false) finishes held button consistently by swallowedDown
+        proc.SetDeferredTapEnabled(true);
+        auto dSwitch1 = proc.ProcessEvent({MouseChordEventType::ButtonDown, MouseButtonTrigger::XButton1, 0, 5000, 0});
+        CHECK(dSwitch1.swallow);
+        proc.SetDeferredTapEnabled(false); // e.g., game entered fullscreen while X1 held
+        CHECK(proc.GetButtonState(MouseButtonTrigger::XButton1) == ChordButtonState::Pending);
+        auto uSwitch1 = proc.ProcessEvent({MouseChordEventType::ButtonUp, MouseButtonTrigger::XButton1, 0, 5030, 0});
+        CHECK(uSwitch1.swallow);
+        CHECK(uSwitch1.replayTap == MouseButtonTrigger::XButton1);
+        // Next press uses new pass-through mode
+        auto dSwitch2 = proc.ProcessEvent({MouseChordEventType::ButtonDown, MouseButtonTrigger::XButton1, 0, 5100, 0});
+        CHECK(!dSwitch2.swallow);
+        proc.SetDeferredTapEnabled(true); // mode switches back to defer while X1 held in pass-through
+        auto uSwitch2 = proc.ProcessEvent({MouseChordEventType::ButtonUp, MouseButtonTrigger::XButton1, 0, 5130, 0});
+        CHECK(!uSwitch2.swallow);
+        CHECK(uSwitch2.replayTap == MouseButtonTrigger::None);
+
+        // 9g. Simultaneous X1 + X2 in Deferred-Tap mode
+        proc.SetDeferredTapEnabled(true);
+        CHECK(proc.ProcessEvent({MouseChordEventType::ButtonDown, MouseButtonTrigger::XButton1, 0, 6000, 0}).swallow);
+        CHECK(proc.ProcessEvent({MouseChordEventType::MouseWheel, MouseButtonTrigger::None, WHEEL_DELTA, 6010, 0}).swallow);
+        CHECK(proc.ProcessEvent({MouseChordEventType::ButtonDown, MouseButtonTrigger::XButton2, 0, 6020, 0}).swallow);
+        // Release X2 without scrolling after X2 press -> X2 replays tap, X1 remains ChordActive
+        auto uX2Tap = proc.ProcessEvent({MouseChordEventType::ButtonUp, MouseButtonTrigger::XButton2, 0, 6030, 0});
+        CHECK(uX2Tap.swallow);
+        CHECK(uX2Tap.replayTap == MouseButtonTrigger::XButton2);
+        CHECK(proc.GetButtonState(MouseButtonTrigger::XButton1) == ChordButtonState::ChordActive);
+        auto uX1Done = proc.ProcessEvent({MouseChordEventType::ButtonUp, MouseButtonTrigger::XButton1, 0, 6040, 0});
+        CHECK(uX1Done.swallow);
+        CHECK(uX1Done.replayTap == MouseButtonTrigger::None);
+
+        // Both X1 & X2 pressed then scrolled -> both become ChordActive, neither replays on release
+        CHECK(proc.ProcessEvent({MouseChordEventType::ButtonDown, MouseButtonTrigger::XButton1, 0, 6100, 0}).swallow);
+        CHECK(proc.ProcessEvent({MouseChordEventType::ButtonDown, MouseButtonTrigger::XButton2, 0, 6110, 0}).swallow);
+        CHECK(proc.ProcessEvent({MouseChordEventType::MouseWheel, MouseButtonTrigger::None, WHEEL_DELTA, 6120, 0}).swallow);
+        auto uBoth2 = proc.ProcessEvent({MouseChordEventType::ButtonUp, MouseButtonTrigger::XButton2, 0, 6130, 0});
+        CHECK(uBoth2.swallow);
+        CHECK(uBoth2.replayTap == MouseButtonTrigger::None);
+        auto uBoth1 = proc.ProcessEvent({MouseChordEventType::ButtonUp, MouseButtonTrigger::XButton1, 0, 6140, 0});
+        CHECK(uBoth1.swallow);
+        CHECK(uBoth1.replayTap == MouseButtonTrigger::None);
+
+        // 9h. Modifier + Mouse4 (Ctrl + X1): bare X1 passes through, Ctrl+X1 defers, repeated ButtonDown preserves state
+        MouseChordProcessor modDeferProc;
+        modDeferProc.SetBindings({
+            {MouseButtonTrigger::XButton1, luma::MouseMod_Ctrl, MouseChordTarget::Brightness, 5, false},
+        });
+        modDeferProc.SetDeferredTapEnabled(true);
+        auto bareDown = modDeferProc.ProcessEvent({MouseChordEventType::ButtonDown, MouseButtonTrigger::XButton1, 0, 7000, 0, luma::MouseMod_None});
+        CHECK(!bareDown.swallow);
+        CHECK(!modDeferProc.HasActiveHold());
+
+        auto modDown = modDeferProc.ProcessEvent({MouseChordEventType::ButtonDown, MouseButtonTrigger::XButton1, 0, 7100, 0, luma::MouseMod_Ctrl});
+        CHECK(modDown.swallow);
+        // Repeated ButtonDown even after Ctrl released stays Pending & swallowed
+        auto modRepeat = modDeferProc.ProcessEvent({MouseChordEventType::ButtonDown, MouseButtonTrigger::XButton1, 0, 7110, 0, luma::MouseMod_None});
+        CHECK(modRepeat.swallow);
+        CHECK(modDeferProc.GetButtonState(MouseButtonTrigger::XButton1) == ChordButtonState::Pending);
+        auto modUp = modDeferProc.ProcessEvent({MouseChordEventType::ButtonUp, MouseButtonTrigger::XButton1, 0, 7120, 0, luma::MouseMod_None});
+        CHECK(modUp.swallow);
+        CHECK(modUp.replayTap == MouseButtonTrigger::XButton1);
+
+        // 9i. Switching to excluded process (SetBypassed(true)) or clearing bindings mid-hold while swallowedDown==true
+        // must swallow the orphaned ButtonUp without leaking an unpaired WM_XBUTTONUP or replaying a tap.
+        proc.SetDeferredTapEnabled(true);
+        proc.SetBypassed(false);
+        auto dBypassMid = proc.ProcessEvent({MouseChordEventType::ButtonDown, MouseButtonTrigger::XButton1, 0, 8000, 0});
+        CHECK(dBypassMid.swallow);
+        CHECK(proc.HasSwallowedDown(MouseButtonTrigger::XButton1));
+        proc.SetBypassed(true);
+        CHECK(!proc.HasActiveHold());
+        CHECK(proc.GetButtonState(MouseButtonTrigger::XButton1) == ChordButtonState::Idle);
+        CHECK(proc.HasSwallowedDown(MouseButtonTrigger::XButton1));
+        auto uOrphanBypass = proc.ProcessEvent({MouseChordEventType::ButtonUp, MouseButtonTrigger::XButton1, 0, 8030, 0});
+        CHECK(uOrphanBypass.swallow);
+        CHECK(uOrphanBypass.replayTap == MouseButtonTrigger::None);
+        CHECK(!proc.HasSwallowedDown(MouseButtonTrigger::XButton1));
+        // Next press/release while bypassed passes straight through
+        CHECK(!proc.ProcessEvent({MouseChordEventType::ButtonDown, MouseButtonTrigger::XButton1, 0, 8040, 0}).swallow);
+        CHECK(!proc.ProcessEvent({MouseChordEventType::ButtonUp, MouseButtonTrigger::XButton1, 0, 8050, 0}).swallow);
+        proc.SetBypassed(false);
+
+        // Clearing bindings mid-hold also swallows orphaned ButtonUp cleanly without replay
+        CHECK(proc.ProcessEvent({MouseChordEventType::ButtonDown, MouseButtonTrigger::XButton2, 0, 8100, 0}).swallow);
+        proc.SetBindings({});
+        CHECK(!proc.HasActiveHold());
+        CHECK(proc.HasSwallowedDown(MouseButtonTrigger::XButton2));
+        auto uOrphanClear = proc.ProcessEvent({MouseChordEventType::ButtonUp, MouseButtonTrigger::XButton2, 0, 8130, 0});
+        CHECK(uOrphanClear.swallow);
+        CHECK(uOrphanClear.replayTap == MouseButtonTrigger::None);
+        CHECK(!proc.HasSwallowedDown(MouseButtonTrigger::XButton2));
+    }
+
+    // 10. Foreground mode evaluation (Auto vs AlwaysDefer vs AlwaysPassThrough, fullscreen game, passthrough/excluded processes)
+    {
+        const std::vector<std::wstring> excluded = {L"discord.exe"};
+        const std::vector<std::wstring> passthrough = {L"valorant.exe", L"C:\\Games\\cs2.exe"};
+
+        // Auto mode on desktop browser -> not bypassed, deferredTap = true
+        auto dDesktop = luma::EvaluateForegroundMouseMode(
+            luma::MouseButtonMode::Auto, true, L"C:\\Program Files\\Google\\Chrome\\chrome.exe",
+            excluded, passthrough, false);
+        CHECK(!dDesktop.bypassed && dDesktop.deferredTap);
+
+        // Auto mode in D3D fullscreen game -> not bypassed, deferredTap = false (0ms pass-through)
+        auto dFullscreen = luma::EvaluateForegroundMouseMode(
+            luma::MouseButtonMode::Auto, true, L"C:\\Games\\Cyberpunk2077.exe",
+            excluded, passthrough, true);
+        CHECK(!dFullscreen.bypassed && !dFullscreen.deferredTap);
+
+        // Auto mode in borderless game listed in passthrough_processes -> not bypassed, deferredTap = false
+        auto dBorderless = luma::EvaluateForegroundMouseMode(
+            luma::MouseButtonMode::Auto, true, L"C:\\Riot Games\\VALORANT\\live\\valorant.exe",
+            excluded, passthrough, false);
+        CHECK(!dBorderless.bypassed && !dBorderless.deferredTap);
+
+        // Auto mode in excluded process -> bypassed = true, deferredTap = false
+        auto dExcluded = luma::EvaluateForegroundMouseMode(
+            luma::MouseButtonMode::Auto, true, L"C:\\Users\\Test\\Discord.exe",
+            excluded, passthrough, false);
+        CHECK(dExcluded.bypassed && !dExcluded.deferredTap);
+
+        // AlwaysDefer ignores fullscreen & passthrough_processes, but still respects excluded_processes
+        auto dAlwaysDeferGame = luma::EvaluateForegroundMouseMode(
+            luma::MouseButtonMode::AlwaysDefer, true, L"C:\\Riot Games\\VALORANT\\live\\valorant.exe",
+            excluded, passthrough, true);
+        CHECK(!dAlwaysDeferGame.bypassed && dAlwaysDeferGame.deferredTap);
+        auto dAlwaysDeferExcl = luma::EvaluateForegroundMouseMode(
+            luma::MouseButtonMode::AlwaysDefer, true, L"C:\\Users\\Test\\Discord.exe",
+            excluded, passthrough, false);
+        CHECK(dAlwaysDeferExcl.bypassed && !dAlwaysDeferExcl.deferredTap);
+
+        // AlwaysPassThrough disables deferredTap everywhere
+        auto dAlwaysPt = luma::EvaluateForegroundMouseMode(
+            luma::MouseButtonMode::AlwaysPassThrough, true, L"C:\\Program Files\\Google\\Chrome\\chrome.exe",
+            excluded, passthrough, false);
+        CHECK(!dAlwaysPt.bypassed && !dAlwaysPt.deferredTap);
+
+        // No bindings -> neither bypassed nor deferred
+        auto dNoBind = luma::EvaluateForegroundMouseMode(
+            luma::MouseButtonMode::AlwaysDefer, false, L"C:\\Users\\Test\\Discord.exe",
+            excluded, passthrough, false);
+        CHECK(!dNoBind.bypassed && !dNoBind.deferredTap);
+    }
 }
 
 void TestAudioControllerAndOsdSmoke() {
@@ -1784,6 +2407,188 @@ void TestUnifiedGlobalMouseHookAndTrayNoDoubleStep() {
     CHECK(!tray.HandleRawMouseData(rmUp, POINT{110, 110}, false, false));
     CHECK(wheelDeltas.empty());
 
+    // Exercise MouseButtonMode config updates & safe HandleReplayMessage(None)
+    cfg.mouseButtonMode = luma::MouseButtonMode::AlwaysDefer;
+    cfg.mouseExcludedProcesses = {L"discord.exe"};
+    cfg.mousePassthroughProcesses = {L"valorant.exe"};
+    mouseHook.UpdateConfig(cfg);
+    CHECK(mouseHook.IsHookActive());
+    cfg.mouseButtonMode = luma::MouseButtonMode::AlwaysPassThrough;
+    mouseHook.UpdateConfig(cfg);
+    CHECK(mouseHook.IsHookActive());
+    cfg.mouseButtonMode = luma::MouseButtonMode::Auto;
+    mouseHook.UpdateConfig(cfg);
+    CHECK(mouseHook.IsHookActive());
+    mouseHook.HandleReplayMessage(static_cast<WPARAM>(luma::MouseButtonTrigger::None));
+    mouseHook.FlushLatencyLogs();
+
+    // Verify kInjectedExtraInfo fits in 32 bits (survives Windows dwExtraInfo truncation)
+    CHECK(luma::MouseChordProcessor::kInjectedExtraInfo <= 0xFFFFFFFFULL);
+
+    // Verify QPC latency record formatter math (including synchronous SendInput where InjDown/InjUp finish before qpcSendInputEnd)
+    {
+        luma::MouseTapLatencyRecord rec{};
+        rec.button = luma::MouseButtonTrigger::XButton1;
+        rec.configuredMode = luma::MouseButtonMode::Auto;
+        rec.deferredTap = true;
+        rec.swallowedDown = true;
+        rec.swallowedUp = true;
+        rec.replayed = true;
+        rec.downTick64 = 1000;
+        rec.upTick64 = 1125;
+        rec.downQueueLagMs = 1;
+        rec.upQueueLagMs = 2;
+        rec.qpcFreq = 10000000; // 10 MHz (10 ticks = 1 us)
+        rec.qpcDownEnter = 10000;
+        rec.qpcDownRefreshEnd = 15000; // 500 us
+        rec.qpcDownExit = 16000;       // 600 us
+        rec.qpcUpEnter = 20000;
+        rec.qpcUpPostReplay = 21000;
+        rec.qpcUpExit = 21500;         // 150 us
+        rec.qpcReplayEnter = 23000;    // 200 us post_to_replay
+        rec.qpcSendInputStart = 23100;
+        rec.qpcInjDownEnter = 24000;
+        rec.qpcInjDownExit = 24500;    // 140 us from qpcSendInputStart
+        rec.qpcInjUpEnter = 25000;
+        rec.qpcInjUpExit = 26000;      // 290 us from qpcSendInputStart, 600 us release_to_inj_up
+        rec.qpcSendInputEnd = 26100;   // 300 us sendinput (finishes AFTER synchronous hook callbacks)
+        rec.sendInputSent = 2;
+        rec.injFallbackMatched = true;
+        const std::string line = luma::FormatMouseTapLatencyRecord(rec);
+        CHECK(line.find("btn=XButton1") != std::string::npos);
+        CHECK(line.find("hold_ms=125") != std::string::npos);
+        CHECK(line.find("refresh_fg_us=500") != std::string::npos);
+        CHECK(line.find("post_to_replay_us=200") != std::string::npos);
+        CHECK(line.find("sendinput_us=300") != std::string::npos);
+        CHECK(line.find("send_to_inj_down_us=140") != std::string::npos);
+        CHECK(line.find("send_to_inj_up_us=290") != std::string::npos);
+        CHECK(line.find("release_to_inj_up_us=600") != std::string::npos);
+        CHECK(line.find("sent=2") != std::string::npos);
+        CHECK(line.find("inj_fallback=1") != std::string::npos);
+        CHECK(line.find("raw_up_to_inj_up_ms=2.600") != std::string::npos);
+    }
+
+    // Regression: HandleReplayMessage synchronous LowLevelMouseProc dispatch (no UAF) & partial/failed SendInput (sent == 0 / sent == 1)
+    {
+        static luma::GlobalMouseHook* s_testHook = nullptr;
+        s_testHook = &mouseHook;
+
+        cfg.mouseButtonMode = luma::MouseButtonMode::AlwaysDefer;
+        cfg.mouseLatencyLog = true;
+        mouseHook.UpdateConfig(cfg);
+
+        auto triggerTap = [&](luma::MouseButtonTrigger btn) {
+            const WORD xBtn = (btn == luma::MouseButtonTrigger::XButton1) ? XBUTTON1 : XBUTTON2;
+            MSLLHOOKSTRUCT msDown{};
+            msDown.mouseData = MAKELONG(0, xBtn);
+            msDown.time = GetTickCount();
+            CHECK(mouseHook.DispatchLowLevelMouseForTest(WM_XBUTTONDOWN, msDown));
+            MSLLHOOKSTRUCT msUp{};
+            msUp.mouseData = MAKELONG(0, xBtn);
+            msUp.time = GetTickCount();
+            CHECK(mouseHook.DispatchLowLevelMouseForTest(WM_XBUTTONUP, msUp));
+        };
+
+        // Case A: sent == 2 with synchronous LowLevelMouseProc erasing from pendingReplayTraces_ inside ReplayTapFn
+        mouseHook.SetReplayTapFnForTest([](luma::MouseButtonTrigger btn) noexcept -> UINT {
+            const WORD xBtn = (btn == luma::MouseButtonTrigger::XButton1) ? XBUTTON1 : XBUTTON2;
+            MSLLHOOKSTRUCT injDown{};
+            injDown.flags = LLMHF_INJECTED;
+            injDown.mouseData = MAKELONG(0, xBtn);
+            injDown.dwExtraInfo = luma::MouseChordProcessor::kInjectedExtraInfo;
+            s_testHook->DispatchLowLevelMouseForTest(WM_XBUTTONDOWN, injDown);
+
+            MSLLHOOKSTRUCT injUp{};
+            injUp.flags = LLMHF_INJECTED;
+            injUp.mouseData = MAKELONG(0, xBtn);
+            injUp.dwExtraInfo = luma::MouseChordProcessor::kInjectedExtraInfo;
+            s_testHook->DispatchLowLevelMouseForTest(WM_XBUTTONUP, injUp);
+            return 2;
+        });
+
+        triggerTap(luma::MouseButtonTrigger::XButton1);
+        CHECK(mouseHook.PendingReplayTraceCountForTest() == 1);
+        mouseHook.HandleReplayMessage(static_cast<WPARAM>(luma::MouseButtonTrigger::XButton1));
+        CHECK(mouseHook.PendingReplayTraceCountForTest() == 0);
+        CHECK(mouseHook.PendingGuardDownForTest(luma::MouseButtonTrigger::XButton1) == 0);
+        CHECK(mouseHook.PendingGuardUpForTest(luma::MouseButtonTrigger::XButton1) == 0);
+        CHECK(!mouseHook.CompletedLatencyLogsForTest().empty());
+        if (!mouseHook.CompletedLatencyLogsForTest().empty()) {
+            const auto& rec = mouseHook.CompletedLatencyLogsForTest().back();
+            CHECK(rec.sendInputSent == 2);
+            CHECK(rec.qpcSendInputEnd >= rec.qpcInjUpExit);
+            CHECK(rec.qpcInjDownExit > 0);
+            CHECK(rec.qpcInjUpExit > 0);
+        }
+
+        // Case B: sent == 0 (SendInput failed completely) -> guards & pendingReplayTraces_ cleaned up
+        mouseHook.SetReplayTapFnForTest([](luma::MouseButtonTrigger) noexcept -> UINT {
+            return 0;
+        });
+        const size_t beforeZero = mouseHook.CompletedLatencyLogsForTest().size();
+        triggerTap(luma::MouseButtonTrigger::XButton1);
+        CHECK(mouseHook.PendingReplayTraceCountForTest() == 1);
+        mouseHook.HandleReplayMessage(static_cast<WPARAM>(luma::MouseButtonTrigger::XButton1));
+        CHECK(mouseHook.PendingReplayTraceCountForTest() == 0);
+        CHECK(mouseHook.PendingGuardDownForTest(luma::MouseButtonTrigger::XButton1) == 0);
+        CHECK(mouseHook.PendingGuardUpForTest(luma::MouseButtonTrigger::XButton1) == 0);
+        CHECK(mouseHook.CompletedLatencyLogsForTest().size() == beforeZero + 1);
+        if (mouseHook.CompletedLatencyLogsForTest().size() == beforeZero + 1) {
+            CHECK(mouseHook.CompletedLatencyLogsForTest().back().sendInputSent == 0);
+        }
+
+        // Case C: sent == 1 (only DOWN dispatched, UP failed) -> pendingUp cleared & trace finalized
+        mouseHook.SetReplayTapFnForTest([](luma::MouseButtonTrigger btn) noexcept -> UINT {
+            const WORD xBtn = (btn == luma::MouseButtonTrigger::XButton1) ? XBUTTON1 : XBUTTON2;
+            MSLLHOOKSTRUCT injDown{};
+            injDown.flags = LLMHF_INJECTED;
+            injDown.mouseData = MAKELONG(0, xBtn);
+            injDown.dwExtraInfo = luma::MouseChordProcessor::kInjectedExtraInfo;
+            s_testHook->DispatchLowLevelMouseForTest(WM_XBUTTONDOWN, injDown);
+            return 1;
+        });
+        const size_t beforeOne = mouseHook.CompletedLatencyLogsForTest().size();
+        triggerTap(luma::MouseButtonTrigger::XButton1);
+        CHECK(mouseHook.PendingReplayTraceCountForTest() == 1);
+        mouseHook.HandleReplayMessage(static_cast<WPARAM>(luma::MouseButtonTrigger::XButton1));
+        CHECK(mouseHook.PendingReplayTraceCountForTest() == 0);
+        CHECK(mouseHook.PendingGuardDownForTest(luma::MouseButtonTrigger::XButton1) == 0);
+        CHECK(mouseHook.PendingGuardUpForTest(luma::MouseButtonTrigger::XButton1) == 0);
+        CHECK(mouseHook.CompletedLatencyLogsForTest().size() == beforeOne + 1);
+        if (mouseHook.CompletedLatencyLogsForTest().size() == beforeOne + 1) {
+            CHECK(mouseHook.CompletedLatencyLogsForTest().back().sendInputSent == 1);
+        }
+
+        mouseHook.SetReplayTapFnForTest(nullptr);
+        // Drain any posted WM_APP_MOUSE_CHORD_REPLAY / WM_APP_MOUSE_LATENCY_FLUSH without triggering real SendInput
+        MSG msg{};
+        while (PeekMessageW(&msg, hwnd, 0, 0, PM_REMOVE)) {}
+        s_testHook = nullptr;
+    }
+
+    // Regression: MonitorManager pending-write overlay prevents stale refresh from reverting UI brightness,
+    // and SyncEngine::SetMonitors clears anti-loop suppression if internal brightness reverts on write failure
+    {
+        auto mons = MakeTestMonitors(50, 30, 80);
+        std::unordered_map<std::wstring, luma::MonitorManager::PendingWriteState> pending;
+        pending[L"INTERNAL"] = {1, 75};
+        pending[L"EXT_DDC"] = {2, 90};
+        luma::MonitorManager::ApplyPendingWritesOverlay(mons, pending);
+        CHECK(mons[0].brightness == 75);
+        CHECK(mons[1].brightness == 90);
+        CHECK(mons[2].brightness == 80);
+
+        auto syncCfg = luma::ConfigManager::CreateDefault();
+        luma::SyncEngine eng(syncCfg);
+        eng.SetMonitors(MakeTestMonitors(50, 50, 50));
+        auto stepRes = eng.AdjustBrightnessByDelta(10, 1000);
+        CHECK(stepRes.writes.size() == 3);
+        CHECK(eng.IsIgnoringInternal(1100));
+        // Simulate write failure reverting internal brightness back to 50
+        eng.SetMonitors(MakeTestMonitors(50, 50, 50));
+        CHECK(!eng.IsIgnoringInternal(1100));
+    }
+
     // Disabling all mouse shortcuts unhooks when tray hover stops, and re-hooks only during tray hover
     cfg.mouseShortcuts.clear();
     mouseHook.UpdateConfig(cfg);
@@ -1813,6 +2618,7 @@ int main() {
         TestFlyoutWindowDpiAndLayout();
         TestHidListenerRegisterUnregister();
         TestMonitorManagerLiveRefresh();
+        TestMonitorManagerWorkerWriteFailureAndSeqRace();
         TestTrayWheelAndDeltaSync();
         TestElevationUipiAndStartupHelpers();
         TestMouseChordProcessorAndExcludedProcesses();

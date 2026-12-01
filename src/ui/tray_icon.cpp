@@ -29,6 +29,9 @@ bool TrayIcon::Initialize(HINSTANCE hInst, HWND hwnd, Callbacks callbacks) {
 }
 
 void TrayIcon::Shutdown() {
+    if (inContextMenu_) {
+        EndMenu();
+    }
     StopHoverTracking();
     if (added_ && hwnd_) {
         NOTIFYICONDATAW nid{};
@@ -42,6 +45,9 @@ void TrayIcon::Shutdown() {
         DestroyIcon(hIcon_);
         hIcon_ = nullptr;
     }
+    hwnd_ = nullptr;
+    hInst_ = nullptr;
+    callbacks_ = {};
 }
 
 HICON TrayIcon::LoadThemedIcon() const {
@@ -160,6 +166,9 @@ bool TrayIcon::HandleTrayMessage(WPARAM wParam, LPARAM lParam, const AppConfig& 
             return true;
 
         case WM_CONTEXTMENU: {
+            if (inContextMenu_) {
+                return true;
+            }
             POINT pt{};
             pt.x = GET_X_LPARAM(wParam);
             pt.y = GET_Y_LPARAM(wParam);
@@ -172,7 +181,7 @@ bool TrayIcon::HandleTrayMessage(WPARAM wParam, LPARAM lParam, const AppConfig& 
         }
 
         case WM_RBUTTONUP: {
-            if (!version4_) {
+            if (!version4_ && !inContextMenu_) {
                 POINT pt{};
                 GetCursorPos(&pt);
                 const bool effectiveStartup = callbacks_.isStartupEnabled ? callbacks_.isStartupEnabled() : startupEnabled;
@@ -593,7 +602,11 @@ void TrayIcon::StopHoverTracking() noexcept {
     hoverTimerActive_ = false;
     StopRawMouseSink();
     if (callbacks_.releaseExternalHoverHook) {
-        callbacks_.releaseExternalHoverHook();
+        try {
+            callbacks_.releaseExternalHoverHook();
+        } catch (...) {
+            OutputDebugStringW(L"LumaTray: releaseExternalHoverHook threw during StopHoverTracking.\n");
+        }
     }
     if (hoverHook_) {
         UnhookWindowsHookEx(hoverHook_);
@@ -605,6 +618,9 @@ void TrayIcon::StopHoverTracking() noexcept {
 }
 
 void TrayIcon::ShowContextMenu(POINT pt, const AppConfig& cfg, bool startupEnabled) {
+    if (inContextMenu_ || !hwnd_ || !IsWindow(hwnd_)) {
+        return;
+    }
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
 
@@ -798,6 +814,36 @@ void TrayIcon::ShowContextMenu(POINT pt, const AppConfig& cfg, bool startupEnabl
                     MF_STRING | (volBinding && volBinding->invert ? MF_CHECKED : 0) | (volBinding ? 0 : MF_GRAYED),
                     IDM_MOUSE_INVERT_VOLUME, L"Invert Volume Scroll");
 
+        AppendMenuW(mouseSub, MF_SEPARATOR, 0, nullptr);
+        HMENU btnModeSub = CreatePopupMenu();
+        if (btnModeSub) {
+            AppendMenuW(btnModeSub,
+                        MF_STRING | (cfg.mouseButtonMode == MouseButtonMode::Auto ? MF_CHECKED : 0),
+                        IDM_MOUSE_BTN_MODE_AUTO,
+                        L"Auto (Defer Desktop, Pass-Through Games)");
+            AppendMenuW(btnModeSub,
+                        MF_STRING | (cfg.mouseButtonMode == MouseButtonMode::AlwaysDefer ? MF_CHECKED : 0),
+                        IDM_MOUSE_BTN_MODE_DEFER,
+                        L"Always Defer Until Release");
+            AppendMenuW(btnModeSub,
+                        MF_STRING | (cfg.mouseButtonMode == MouseButtonMode::AlwaysPassThrough ? MF_CHECKED : 0),
+                        IDM_MOUSE_BTN_MODE_PASSTHROUGH,
+                        L"Always Pass-Through (0ms)");
+
+            const wchar_t* modeTag = L"Auto";
+            if (cfg.mouseButtonMode == MouseButtonMode::AlwaysDefer) {
+                modeTag = L"Always Defer";
+            } else if (cfg.mouseButtonMode == MouseButtonMode::AlwaysPassThrough) {
+                modeTag = L"Pass-Through";
+            }
+            const std::wstring btnModeLabel = std::wstring(L"Click Behavior (Mouse 4/5): ") + modeTag;
+            AppendMenuW(mouseSub, MF_POPUP, reinterpret_cast<UINT_PTR>(btnModeSub), btnModeLabel.c_str());
+        }
+
+        AppendMenuW(mouseSub, MF_STRING | (cfg.mouseLatencyLog ? MF_CHECKED : 0),
+                    IDM_MOUSE_TOGGLE_LATENCY_LOG, L"Log Tap Latency (QPC)");
+        AppendMenuW(mouseSub, MF_STRING, IDM_MOUSE_OPEN_LATENCY_LOG, L"Open Mouse Latency Log...");
+
         AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(mouseSub), L"Mouse + Wheel Shortcuts");
     }
 
@@ -829,12 +875,14 @@ void TrayIcon::ShowContextMenu(POINT pt, const AppConfig& cfg, bool startupEnabl
         pt.y,
         hwnd_,
         nullptr);
-    PostMessageW(hwnd_, WM_NULL, 0, 0);
+    if (hwnd_ && IsWindow(hwnd_)) {
+        PostMessageW(hwnd_, WM_NULL, 0, 0);
+    }
 
     DestroyMenu(menu);
     inContextMenu_ = false;
 
-    if (cmd != 0 && callbacks_.onMenuCommand) {
+    if (cmd != 0 && hwnd_ && callbacks_.onMenuCommand) {
         callbacks_.onMenuCommand(cmd);
     }
 }

@@ -67,7 +67,9 @@ public:
                 dirty_.store(true, std::memory_order_release);
                 HWND target = hwnd_.load(std::memory_order_acquire);
                 if (target && !postPending_.exchange(true, std::memory_order_acq_rel)) {
-                    PostMessageW(target, WM_APP_AUDIO_ENDPOINT_CHANGED, 0, 0);
+                    if (!PostMessageW(target, WM_APP_AUDIO_ENDPOINT_CHANGED, 0, 0)) {
+                        postPending_.store(false, std::memory_order_release);
+                    }
                 }
             }
         }

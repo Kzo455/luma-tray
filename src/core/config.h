@@ -11,6 +11,7 @@ public:
     static std::wstring GetDefaultConfigDir();
     static std::wstring GetDefaultConfigPath();
     static std::wstring GetInspectorLogPath();
+    static std::wstring GetMouseLatencyLogPath();
 
     static AppConfig CreateDefault();
 

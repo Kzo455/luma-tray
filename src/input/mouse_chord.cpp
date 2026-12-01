@@ -1,9 +1,16 @@
 #include "input/mouse_chord.h"
+#include "core/config.h"
+
+#include <shellapi.h>
 
 #include <algorithm>
 #include <cwctype>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
 #include <iterator>
 #include <limits>
+#include <sstream>
 
 namespace luma {
 namespace {
@@ -35,7 +42,8 @@ std::wstring_view ExtractBaseName(std::wstring_view path) noexcept {
     if (slashPos == std::wstring_view::npos) {
         return path;
     }
-    return path.substr(slashPos + 1);
+    path.remove_prefix(slashPos + 1);
+    return path;
 }
 
 MouseButtonTrigger MapXButton(WORD xBtn) noexcept {
@@ -58,7 +66,147 @@ bool IsValidBinding(const MouseShortcutBinding& b) noexcept {
            (b.button != MouseButtonTrigger::None || b.modifiers != MouseMod_None);
 }
 
+bool IsForegroundFullscreenGame() noexcept {
+    QUERY_USER_NOTIFICATION_STATE state = QUNS_ACCEPTS_NOTIFICATIONS;
+    if (FAILED(SHQueryUserNotificationState(&state))) {
+        return false;
+    }
+    return state == QUNS_RUNNING_D3D_FULL_SCREEN ||
+           state == QUNS_BUSY ||
+           state == QUNS_PRESENTATION_MODE;
+}
+
+int64_t QueryQpcNow() noexcept {
+    LARGE_INTEGER li{};
+    QueryPerformanceCounter(&li);
+    return li.QuadPart;
+}
+
+int64_t QueryQpcFreq() noexcept {
+    LARGE_INTEGER li{};
+    QueryPerformanceFrequency(&li);
+    return li.QuadPart;
+}
+
+int64_t QpcDeltaUs(int64_t start, int64_t end, int64_t freq) noexcept {
+    if (start <= 0 || end <= 0 || end < start || freq <= 0) {
+        return -1;
+    }
+    return ((end - start) * 1000000LL) / freq;
+}
+
+const char* ButtonTriggerName(MouseButtonTrigger btn) noexcept {
+    switch (btn) {
+        case MouseButtonTrigger::XButton1: return "XButton1";
+        case MouseButtonTrigger::XButton2: return "XButton2";
+        case MouseButtonTrigger::Middle:   return "Middle";
+        case MouseButtonTrigger::Right:    return "Right";
+        case MouseButtonTrigger::None:
+        default:                           return "None";
+    }
+}
+
+const char* ButtonModeName(MouseButtonMode mode) noexcept {
+    switch (mode) {
+        case MouseButtonMode::AlwaysDefer:       return "defer";
+        case MouseButtonMode::AlwaysPassThrough: return "passthrough";
+        case MouseButtonMode::Auto:
+        default:                                 return "auto";
+    }
+}
+
+size_t TraceSlotIndex(MouseButtonTrigger btn) noexcept {
+    switch (btn) {
+        case MouseButtonTrigger::XButton1: return 0;
+        case MouseButtonTrigger::XButton2: return 1;
+        case MouseButtonTrigger::Middle:   return 2;
+        case MouseButtonTrigger::Right:    return 3;
+        default:                           return 4;
+    }
+}
+
 } // namespace
+
+std::string FormatMouseTapLatencyRecord(const MouseTapLatencyRecord& rec) {
+    const int64_t refreshFgUs = QpcDeltaUs(rec.qpcDownEnter, rec.qpcDownRefreshEnd, rec.qpcFreq);
+    const int64_t downHookUs = QpcDeltaUs(rec.qpcDownEnter, rec.qpcDownExit, rec.qpcFreq);
+    const int64_t upHookUs = QpcDeltaUs(rec.qpcUpEnter, rec.qpcUpExit, rec.qpcFreq);
+    const int64_t postToReplayUs = QpcDeltaUs(rec.qpcUpPostReplay, rec.qpcReplayEnter, rec.qpcFreq);
+    const int64_t sendInputUs = QpcDeltaUs(rec.qpcSendInputStart, rec.qpcSendInputEnd, rec.qpcFreq);
+    const int64_t sendToInjDownUs = QpcDeltaUs(rec.qpcSendInputStart, rec.qpcInjDownExit, rec.qpcFreq);
+    const int64_t sendToInjUpUs = QpcDeltaUs(rec.qpcSendInputStart, rec.qpcInjUpExit, rec.qpcFreq);
+    const int64_t releaseToInjUpUs = QpcDeltaUs(rec.qpcUpEnter, rec.qpcInjUpExit, rec.qpcFreq);
+    const uint64_t holdMs = (rec.upTick64 >= rec.downTick64 && rec.downTick64 > 0)
+        ? (rec.upTick64 - rec.downTick64)
+        : 0;
+
+    std::ostringstream oss;
+    oss << "btn=" << ButtonTriggerName(rec.button)
+        << " mode=" << ButtonModeName(rec.configuredMode)
+        << " deferred=" << (rec.deferredTap ? 1 : 0)
+        << " bypassed=" << (rec.bypassed ? 1 : 0)
+        << " swallow_down=" << (rec.swallowedDown ? 1 : 0)
+        << " swallow_up=" << (rec.swallowedUp ? 1 : 0)
+        << " replayed=" << (rec.replayed ? 1 : 0)
+        << " wheel=" << (rec.hasWheel ? 1 : 0)
+        << " hold_ms=" << holdMs
+        << " down_q_lag_ms=" << rec.downQueueLagMs
+        << " refresh_fg_us=" << refreshFgUs
+        << " down_hook_us=" << downHookUs
+        << " up_q_lag_ms=" << rec.upQueueLagMs
+        << " up_hook_us=" << upHookUs
+        << " post_to_replay_us=" << postToReplayUs
+        << " sendinput_us=" << sendInputUs
+        << " send_to_inj_down_us=" << sendToInjDownUs
+        << " send_to_inj_up_us=" << sendToInjUpUs
+        << " release_to_inj_up_us=" << releaseToInjUpUs
+        << " sent=" << rec.sendInputSent
+        << " inj_fallback=" << (rec.injFallbackMatched ? 1 : 0)
+        << " down_flags=0x" << std::hex << rec.downFlags
+        << " down_extra=0x" << rec.downExtraInfo
+        << " up_flags=0x" << rec.upFlags
+        << " up_extra=0x" << rec.upExtraInfo
+        << " inj_down_extra=0x" << rec.injDownExtraInfo
+        << " inj_up_extra=0x" << rec.injUpExtraInfo
+        << std::dec;
+    if (releaseToInjUpUs >= 0) {
+        const double releaseMs = static_cast<double>(releaseToInjUpUs) / 1000.0;
+        const double totalFromDriverUpMs = static_cast<double>(rec.upQueueLagMs) + releaseMs;
+        oss << std::fixed << std::setprecision(3)
+            << " release_to_inj_up_ms=" << releaseMs
+            << " raw_up_to_inj_up_ms=" << totalFromDriverUpMs;
+    }
+    return oss.str();
+}
+
+ForegroundModeDecision EvaluateForegroundMouseMode(
+    MouseButtonMode mode,
+    bool hasAnyBinding,
+    std::wstring_view foregroundProcessPath,
+    const std::vector<std::wstring>& excludedProcesses,
+    const std::vector<std::wstring>& passthroughProcesses,
+    bool isFullscreenGame) noexcept
+{
+    if (!hasAnyBinding) {
+        return {};
+    }
+    if (IsProcessPathExcluded(foregroundProcessPath, excludedProcesses)) {
+        return {true, false};
+    }
+    switch (mode) {
+        case MouseButtonMode::AlwaysPassThrough:
+            return {false, false};
+        case MouseButtonMode::AlwaysDefer:
+            return {false, true};
+        case MouseButtonMode::Auto:
+        default: {
+            const bool passthrough =
+                isFullscreenGame ||
+                IsProcessPathExcluded(foregroundProcessPath, passthroughProcesses);
+            return {false, !passthrough};
+        }
+    }
+}
 
 bool IsProcessPathExcluded(std::wstring_view processPath, const std::vector<std::wstring>& excludedList) noexcept {
     const std::wstring_view fullPath = TrimView(processPath);
@@ -156,13 +304,11 @@ void AssignTargetTrigger(
             continue;
         }
         if (other.button == newButton && other.modifiers == newModifiers) {
-            if (other.target == target) {
-                // Target already has a secondary binding on the exact new trigger: remove duplicate
-                other.target = MouseChordTarget::None;
-            } else if (hasSelf) {
+            if (other.target != target && hasSelf) {
                 other.button = oldSelfBtn;
                 other.modifiers = oldSelfMods;
             } else {
+                // Target already has a secondary binding on the exact new trigger, or self had none
                 other.target = MouseChordTarget::None;
             }
         }
@@ -338,7 +484,9 @@ void MouseChordProcessor::SetBindings(std::vector<MouseShortcutBinding> bindings
 
     for (size_t i = 0; i < kButtonSlotCount; ++i) {
         if (!HasBindingForButton(ButtonFromSlotIndex(i))) {
+            const bool keepSwallowedDown = slots_[i].swallowedDown;
             slots_[i] = {};
+            slots_[i].swallowedDown = keepSwallowedDown;
         }
     }
 }
@@ -362,12 +510,30 @@ bool MouseChordProcessor::HasBindingForButton(MouseButtonTrigger btn) const noex
 void MouseChordProcessor::SetBypassed(bool bypassed) noexcept {
     bypassed_ = bypassed;
     if (bypassed_) {
-        Reset();
+        for (auto& slot : slots_) {
+            const bool keepSwallowedDown = slot.swallowedDown;
+            slot = {};
+            slot.swallowedDown = keepSwallowedDown;
+        }
+        lastModWheelModifiers_ = 0;
+        lastModWheelGeneration_ = 0;
     }
 }
 
-void MouseChordProcessor::Reset() noexcept {
-    slots_ = {};
+void MouseChordProcessor::SetDeferredTapEnabled(bool enabled) noexcept {
+    deferredTapEnabled_ = enabled;
+}
+
+void MouseChordProcessor::Reset(bool preserveSwallowedDown) noexcept {
+    if (preserveSwallowedDown) {
+        for (auto& slot : slots_) {
+            const bool keepSwallowedDown = slot.swallowedDown;
+            slot = {};
+            slot.swallowedDown = keepSwallowedDown;
+        }
+    } else {
+        slots_ = {};
+    }
     lastModWheelModifiers_ = 0;
     lastModWheelGeneration_ = 0;
 }
@@ -446,25 +612,46 @@ MouseChordOutput MouseChordProcessor::ProcessEvent(const MouseChordInput& input)
         if (!slot) {
             return out;
         }
-        if (bypassed_ || !HasMatchingBindingForButtonDown(input.button, input.modifiers)) {
+        if (bypassed_) {
             *slot = {};
             return out;
         }
         if (slot->state == ChordButtonState::Idle) {
+            if (!HasMatchingBindingForButtonDown(input.button, input.modifiers)) {
+                slot->swallowedDown = false;
+                return out;
+            }
             slot->state = ChordButtonState::Pending;
             slot->pressStartMs = input.nowMs;
             slot->pressOrder = ++pressOrderCounter_;
             slot->generation = ++generationCounter_;
+            slot->swallowedDown = deferredTapEnabled_ && IsDeferrableButton(input.button);
         }
+        out.swallow = slot->swallowedDown;
         return out;
     }
 
     if (input.type == MouseChordEventType::ButtonUp) {
         ButtonSlot* slot = SlotFor(input.button);
-        if (!slot || slot->state == ChordButtonState::Idle) {
+        if (!slot) {
             return out;
         }
+        if (slot->state == ChordButtonState::Idle) {
+            if (slot->swallowedDown) {
+                slot->swallowedDown = false;
+                out.swallow = true;
+            }
+            return out;
+        }
+        const ChordButtonState prevState = slot->state;
+        const bool wasSwallowedDown = slot->swallowedDown;
         *slot = {};
+        if (wasSwallowedDown) {
+            out.swallow = true;
+            if (prevState == ChordButtonState::Pending) {
+                out.replayTap = input.button;
+            }
+        }
         return out;
     }
 
@@ -536,7 +723,9 @@ bool MouseChordProcessor::CheckTimeout(uint64_t nowMs) noexcept {
     for (auto& slot : slots_) {
         if (slot.state != ChordButtonState::Idle && nowMs >= slot.pressStartMs &&
             (nowMs - slot.pressStartMs) >= kMaxHoldDurationMs) {
+            const bool keepSwallowedDown = slot.swallowedDown;
             slot = {};
+            slot.swallowedDown = keepSwallowedDown;
             timedOut = true;
         }
     }
@@ -557,6 +746,11 @@ ChordButtonState MouseChordProcessor::GetButtonState(MouseButtonTrigger btn) con
     return slot ? slot->state : ChordButtonState::Idle;
 }
 
+bool MouseChordProcessor::HasSwallowedDown(MouseButtonTrigger btn) const noexcept {
+    const ButtonSlot* slot = SlotFor(btn);
+    return slot ? slot->swallowedDown : false;
+}
+
 uint32_t MouseChordProcessor::GetChordGeneration(MouseButtonTrigger btn) const noexcept {
     const ButtonSlot* slot = SlotFor(btn);
     return slot ? slot->generation : 0;
@@ -575,16 +769,23 @@ bool GlobalMouseHook::Initialize(HWND hostHwnd, const AppConfig& config, TrayLow
     }
     hostHwnd_ = hostHwnd;
     onTrayMouseEvent_ = std::move(onTrayMouseEvent);
+    qpcFreq_ = QueryQpcFreq();
     initialized_ = true;
     UpdateConfig(config);
     return true;
 }
 
 void GlobalMouseHook::Shutdown() noexcept {
+    try {
+        FlushLatencyLogs();
+    } catch (...) {
+        OutputDebugStringW(L"LumaTray: FlushLatencyLogs threw during Shutdown.\n");
+    }
     initialized_ = false;
     trayHoverRequested_ = false;
     processor_.Reset();
     processor_.SetBypassed(false);
+    processor_.SetDeferredTapEnabled(false);
 
     if (watchdogTimerActive_ && hostHwnd_ && IsWindow(hostHwnd_)) {
         KillTimer(hostHwnd_, kWatchdogTimerId);
@@ -604,19 +805,35 @@ void GlobalMouseHook::Shutdown() noexcept {
     }
     hostHwnd_ = nullptr;
     onTrayMouseEvent_ = nullptr;
+    buttonMode_ = MouseButtonMode::Auto;
+    latencyLogEnabled_ = true;
     excludedProcesses_.clear();
+    passthroughProcesses_.clear();
+    activeTraces_ = {};
+    replayGuards_ = {};
+    pendingReplayTraces_.clear();
+    completedLatencyLogs_.clear();
+    replayTapFn_ = &GlobalMouseHook::ReplayButtonTap;
 }
 
 void GlobalMouseHook::UpdateConfig(const AppConfig& config) {
+    buttonMode_ = config.mouseButtonMode;
+    latencyLogEnabled_ = config.mouseLatencyLog;
     excludedProcesses_ = config.mouseExcludedProcesses;
+    passthroughProcesses_ = config.mousePassthroughProcesses;
     processor_.SetBindings(config.mouseShortcuts);
+    if (!latencyLogEnabled_) {
+        activeTraces_ = {};
+        pendingReplayTraces_.clear();
+        completedLatencyLogs_.clear();
+    }
 
     if (!initialized_) {
         return;
     }
 
     SyncWinEventHook();
-    RefreshForegroundBypass();
+    RefreshForegroundMode();
     SyncHooks();
     SyncWatchdogTimer();
 }
@@ -631,7 +848,9 @@ bool GlobalMouseHook::SetTrayHoverHookNeeded(bool needed) {
 }
 
 void GlobalMouseHook::ResetHolds() noexcept {
-    processor_.Reset();
+    processor_.Reset(true);
+    activeTraces_ = {};
+    replayGuards_ = {};
     SyncWatchdogTimer();
 }
 
@@ -639,19 +858,193 @@ bool GlobalMouseHook::HandleTimer(WPARAM timerId, uint64_t nowMs) noexcept {
     if (timerId != kWatchdogTimerId) {
         return false;
     }
-    processor_.CheckTimeout(nowMs);
+    if (processor_.CheckTimeout(nowMs)) {
+        for (size_t i = 0; i < activeTraces_.size(); ++i) {
+            if (activeTraces_[i].active &&
+                processor_.GetButtonState(static_cast<MouseButtonTrigger>(i + 1)) == ChordButtonState::Idle) {
+                activeTraces_[i] = {};
+            }
+        }
+    }
     SyncWatchdogTimer();
     return true;
 }
 
-void GlobalMouseHook::HandleReplayMessage(WPARAM wParam) noexcept {
+bool GlobalMouseHook::TryConsumeExpectedReplay(MouseButtonTrigger btn, bool isDown, int64_t nowQpc) noexcept {
+    const size_t idx = TraceSlotIndex(btn);
+    if (idx >= replayGuards_.size()) {
+        return false;
+    }
+    ExpectedReplayGuard& guard = replayGuards_[idx];
+    if (guard.lastArmedQpc <= 0) {
+        return false;
+    }
+    const int64_t maxWindow = (qpcFreq_ > 0) ? (qpcFreq_ / 2) : 5000000LL;
+    if (nowQpc < guard.lastArmedQpc || (nowQpc - guard.lastArmedQpc) > maxWindow) {
+        guard = {};
+        return false;
+    }
+    if (isDown && guard.pendingDown > 0) {
+        --guard.pendingDown;
+        return true;
+    }
+    if (!isDown && guard.pendingUp > 0) {
+        --guard.pendingUp;
+        return true;
+    }
+    return false;
+}
+
+void GlobalMouseHook::HandleReplayMessage(WPARAM wParam) {
+    const int64_t qpcEnter = QueryQpcNow();
     const auto btn = static_cast<MouseButtonTrigger>(wParam);
-    if (btn != MouseButtonTrigger::None) {
-        ReplayButtonTap(btn);
+    if (btn == MouseButtonTrigger::None) {
+        return;
+    }
+
+    const size_t guardIdx = TraceSlotIndex(btn);
+    if (guardIdx < replayGuards_.size()) {
+        ExpectedReplayGuard& guard = replayGuards_[guardIdx];
+        const int64_t maxWindow = (qpcFreq_ > 0) ? (qpcFreq_ / 2) : 5000000LL;
+        if (guard.lastArmedQpc > 0 && (qpcEnter - guard.lastArmedQpc) > maxWindow) {
+            guard = {};
+        }
+        ++guard.pendingDown;
+        ++guard.pendingUp;
+        guard.lastArmedQpc = qpcEnter;
+    }
+
+    uint64_t matchedTraceId = 0;
+    if (latencyLogEnabled_) {
+        for (auto& trace : pendingReplayTraces_) {
+            if (trace.button == btn && trace.qpcReplayEnter == 0) {
+                if (trace.traceId == 0) {
+                    trace.traceId = nextTraceId_++;
+                    if (nextTraceId_ == 0) nextTraceId_ = 1;
+                }
+                trace.qpcReplayEnter = qpcEnter;
+                trace.qpcSendInputStart = QueryQpcNow();
+                matchedTraceId = trace.traceId;
+                break;
+            }
+        }
+    }
+
+    const UINT sent = replayTapFn_(btn);
+    const int64_t qpcEnd = latencyLogEnabled_ ? QueryQpcNow() : 0;
+
+    if (sent < 2 && guardIdx < replayGuards_.size()) {
+        ExpectedReplayGuard& guard = replayGuards_[guardIdx];
+        if (sent == 0 && guard.pendingDown > 0) {
+            --guard.pendingDown;
+        }
+        if (guard.pendingUp > 0) {
+            --guard.pendingUp;
+        }
+        if (guard.pendingDown == 0 && guard.pendingUp == 0) {
+            guard.lastArmedQpc = 0;
+        }
+    }
+
+    if (latencyLogEnabled_ && matchedTraceId != 0) {
+        bool updated = false;
+        for (auto it = pendingReplayTraces_.begin(); it != pendingReplayTraces_.end(); ++it) {
+            if (it->traceId == matchedTraceId) {
+                it->qpcSendInputEnd = qpcEnd;
+                it->sendInputSent = sent;
+                if (sent < 2) {
+                    if (completedLatencyLogs_.size() < 64) {
+                        completedLatencyLogs_.push_back(*it);
+                    }
+                    pendingReplayTraces_.erase(it);
+                    if (hostHwnd_ && IsWindow(hostHwnd_)) {
+                        PostMessageW(hostHwnd_, WM_APP_MOUSE_LATENCY_FLUSH, 0, 0);
+                    }
+                }
+                updated = true;
+                break;
+            }
+        }
+        if (!updated) {
+            for (auto it = completedLatencyLogs_.rbegin(); it != completedLatencyLogs_.rend(); ++it) {
+                if (it->traceId == matchedTraceId) {
+                    it->qpcSendInputEnd = qpcEnd;
+                    it->sendInputSent = sent;
+                    break;
+                }
+            }
+        }
     }
 }
 
-void GlobalMouseHook::ReplayButtonTap(MouseButtonTrigger btn) noexcept {
+bool GlobalMouseHook::DispatchLowLevelMouseForTest(WPARAM wParam, const MSLLHOOKSTRUCT& ms) {
+    return ProcessLowLevelMouse(HC_ACTION, wParam, &ms) == 1;
+}
+
+int GlobalMouseHook::PendingGuardDownForTest(MouseButtonTrigger btn) const noexcept {
+    const size_t idx = TraceSlotIndex(btn);
+    return (idx < replayGuards_.size()) ? replayGuards_[idx].pendingDown : 0;
+}
+
+int GlobalMouseHook::PendingGuardUpForTest(MouseButtonTrigger btn) const noexcept {
+    const size_t idx = TraceSlotIndex(btn);
+    return (idx < replayGuards_.size()) ? replayGuards_[idx].pendingUp : 0;
+}
+
+void GlobalMouseHook::FlushLatencyLogs() {
+    if (!latencyLogEnabled_) {
+        completedLatencyLogs_.clear();
+        return;
+    }
+
+    const uint64_t nowMs = GetTickCount64();
+    for (auto it = pendingReplayTraces_.begin(); it != pendingReplayTraces_.end();) {
+        if (it->upTick64 > 0 && nowMs >= it->upTick64 && (nowMs - it->upTick64) > 2000) {
+            completedLatencyLogs_.push_back(*it);
+            it = pendingReplayTraces_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    if (completedLatencyLogs_.empty()) {
+        return;
+    }
+
+    auto toWrite = std::move(completedLatencyLogs_);
+    completedLatencyLogs_.clear();
+
+    const std::wstring logPath = ConfigManager::GetMouseLatencyLogPath();
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(logPath).parent_path(), ec);
+
+    const bool writeHeader = !std::filesystem::exists(std::filesystem::path(logPath), ec) ||
+                             std::filesystem::file_size(std::filesystem::path(logPath), ec) == 0;
+
+    std::ofstream out{std::filesystem::path(logPath), std::ios::app | std::ios::binary};
+    if (!out.is_open()) {
+        return;
+    }
+    if (writeHeader) {
+        out << "# LumaTray Mouse Chord QPC Latency Log (us = microseconds, ms = milliseconds)\n";
+    }
+
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    for (const auto& rec : toWrite) {
+        out << std::setfill('0')
+            << std::setw(4) << st.wYear << "-"
+            << std::setw(2) << st.wMonth << "-"
+            << std::setw(2) << st.wDay << " "
+            << std::setw(2) << st.wHour << ":"
+            << std::setw(2) << st.wMinute << ":"
+            << std::setw(2) << st.wSecond << "."
+            << std::setw(3) << st.wMilliseconds << " "
+            << FormatMouseTapLatencyRecord(rec) << "\n";
+    }
+}
+
+UINT GlobalMouseHook::ReplayButtonTap(MouseButtonTrigger btn) noexcept {
     INPUT inputs[2]{};
     inputs[0].type = INPUT_MOUSE;
     inputs[0].mi.dwExtraInfo = MouseChordProcessor::kInjectedExtraInfo;
@@ -680,18 +1073,19 @@ void GlobalMouseHook::ReplayButtonTap(MouseButtonTrigger btn) noexcept {
             inputs[1].mi.dwFlags = MOUSEEVENTF_RIGHTUP;
             break;
         default:
-            return;
+            return 0;
     }
 
-    SendInput(2, inputs, sizeof(INPUT));
+    return SendInput(2, inputs, sizeof(INPUT));
 }
 
 uint8_t GlobalMouseHook::QueryCurrentModifiers() noexcept {
     uint8_t mods = MouseMod_None;
-    if ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) mods |= MouseMod_Ctrl;
-    if ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0) mods |= MouseMod_Alt;
-    if ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) mods |= MouseMod_Shift;
-    if (((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0) || ((GetAsyncKeyState(VK_RWIN) & 0x8000) != 0)) {
+    if ((static_cast<uint16_t>(GetAsyncKeyState(VK_CONTROL)) & 0x8000u) != 0) mods |= MouseMod_Ctrl;
+    if ((static_cast<uint16_t>(GetAsyncKeyState(VK_MENU)) & 0x8000u) != 0) mods |= MouseMod_Alt;
+    if ((static_cast<uint16_t>(GetAsyncKeyState(VK_SHIFT)) & 0x8000u) != 0) mods |= MouseMod_Shift;
+    if (((static_cast<uint16_t>(GetAsyncKeyState(VK_LWIN)) & 0x8000u) != 0) ||
+        ((static_cast<uint16_t>(GetAsyncKeyState(VK_RWIN)) & 0x8000u) != 0)) {
         mods |= MouseMod_Win;
     }
     return mods;
@@ -729,7 +1123,8 @@ void GlobalMouseHook::SyncHooks() noexcept {
 }
 
 void GlobalMouseHook::SyncWinEventHook() noexcept {
-    const bool needWinEvent = initialized_ && processor_.HasAnyBinding() && !excludedProcesses_.empty();
+    const bool needWinEvent = initialized_ && processor_.HasAnyBinding() &&
+                              (!excludedProcesses_.empty() || buttonMode_ == MouseButtonMode::Auto);
     if (needWinEvent) {
         if (!winEventHook_) {
             if (s_instance != nullptr && s_instance != this) {
@@ -770,50 +1165,80 @@ void GlobalMouseHook::SyncWatchdogTimer() noexcept {
     }
 }
 
-void GlobalMouseHook::RefreshForegroundBypass() noexcept {
-    if (excludedProcesses_.empty() || !processor_.HasAnyBinding()) {
+void GlobalMouseHook::RefreshForegroundMode() noexcept {
+    if (!processor_.HasAnyBinding()) {
         processor_.SetBypassed(false);
+        processor_.SetDeferredTapEnabled(false);
         return;
     }
-    HWND fg = GetForegroundWindow();
-    if (!fg) {
-        processor_.SetBypassed(false);
-        return;
-    }
-    DWORD pid = 0;
-    GetWindowThreadProcessId(fg, &pid);
-    if (pid == 0 || pid == GetCurrentProcessId()) {
-        processor_.SetBypassed(false);
-        return;
-    }
-    bool excluded = false;
-    HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-    if (hProc) {
-        wchar_t pathBuf[1024]{};
-        DWORD len = static_cast<DWORD>(std::size(pathBuf));
-        if (QueryFullProcessImageNameW(hProc, 0, pathBuf, &len) && len > 0) {
-            excluded = IsProcessPathExcluded(std::wstring_view(pathBuf, len), excludedProcesses_);
+
+    const bool needProcessPath =
+        !excludedProcesses_.empty() ||
+        (buttonMode_ == MouseButtonMode::Auto && !passthroughProcesses_.empty());
+
+    wchar_t pathBuf[1024]{};
+    std::wstring_view processPath;
+    if (needProcessPath) {
+        HWND fg = GetForegroundWindow();
+        if (fg) {
+            DWORD pid = 0;
+            GetWindowThreadProcessId(fg, &pid);
+            if (pid != 0 && pid != GetCurrentProcessId()) {
+                HANDLE hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+                if (hProc) {
+                    DWORD len = static_cast<DWORD>(std::size(pathBuf));
+                    if (QueryFullProcessImageNameW(hProc, 0, pathBuf, &len) && len > 0) {
+                        processPath = std::wstring_view(pathBuf, len);
+                    }
+                    CloseHandle(hProc);
+                }
+            }
         }
-        CloseHandle(hProc);
     }
-    processor_.SetBypassed(excluded);
+
+    bool fullscreenGame = false;
+    if (buttonMode_ == MouseButtonMode::Auto &&
+        !IsProcessPathExcluded(processPath, excludedProcesses_) &&
+        !IsProcessPathExcluded(processPath, passthroughProcesses_)) {
+        fullscreenGame = IsForegroundFullscreenGame();
+    }
+
+    const ForegroundModeDecision decision = EvaluateForegroundMouseMode(
+        buttonMode_,
+        true,
+        processPath,
+        excludedProcesses_,
+        passthroughProcesses_,
+        fullscreenGame);
+    processor_.SetBypassed(decision.bypassed);
+    processor_.SetDeferredTapEnabled(decision.deferredTap);
 }
 
 LRESULT CALLBACK GlobalMouseHook::LowLevelMouseProc(int nCode, WPARAM wParam, LPARAM lParam) {
     if (nCode != HC_ACTION || s_instance == nullptr || lParam == 0) {
         return CallNextHookEx(nullptr, nCode, wParam, lParam);
     }
-
     const auto* ms = reinterpret_cast<const MSLLHOOKSTRUCT*>(lParam);
+    const LRESULT res = s_instance->ProcessLowLevelMouse(nCode, wParam, ms);
+    if (res != 0) {
+        return res;
+    }
+    return CallNextHookEx(nullptr, nCode, wParam, lParam);
+}
+
+LRESULT GlobalMouseHook::ProcessLowLevelMouse(int nCode, WPARAM wParam, const MSLLHOOKSTRUCT* ms) {
+    if (nCode != HC_ACTION || ms == nullptr) {
+        return 0;
+    }
 
     // Zero-overhead fast path for WM_MOUSEMOVE when tray icon is not being hovered
     if (wParam == WM_MOUSEMOVE) {
-        if (s_instance->trayHoverRequested_ && s_instance->onTrayMouseEvent_) {
-            if (s_instance->onTrayMouseEvent_(nCode, wParam, ms)) {
+        if (trayHoverRequested_ && onTrayMouseEvent_) {
+            if (onTrayMouseEvent_(nCode, wParam, ms)) {
                 return 1;
             }
         }
-        return CallNextHookEx(nullptr, nCode, wParam, lParam);
+        return 0;
     }
 
     MouseButtonTrigger btn = MouseButtonTrigger::None;
@@ -835,28 +1260,147 @@ LRESULT CALLBACK GlobalMouseHook::LowLevelMouseProc(int nCode, WPARAM wParam, LP
 
     if (isButtonEvent) {
         if (btn == MouseButtonTrigger::None ||
-            (!s_instance->processor_.HasBindingForButton(btn) &&
-             s_instance->processor_.GetButtonState(btn) == ChordButtonState::Idle)) {
-            return CallNextHookEx(nullptr, nCode, wParam, lParam);
+            (!processor_.HasBindingForButton(btn) &&
+             processor_.GetButtonState(btn) == ChordButtonState::Idle &&
+             !processor_.HasSwallowedDown(btn))) {
+            return 0;
         }
 
+        const bool logEnabled = latencyLogEnabled_;
+        const int64_t qpcEnter = QueryQpcNow();
+        const bool exactExtra = (ms->dwExtraInfo == MouseChordProcessor::kInjectedExtraInfo);
+        const bool injectedFlag = (ms->flags & LLMHF_INJECTED) != 0;
+        const bool consumedExpected =
+            (exactExtra || injectedFlag) ? TryConsumeExpectedReplay(btn, isDown, qpcEnter) : false;
+        const bool isSelfInjected = exactExtra || (injectedFlag && consumedExpected);
+
+        if (isSelfInjected) {
+            if (logEnabled) {
+                const int64_t qpcExit = QueryQpcNow();
+                for (auto it = pendingReplayTraces_.begin(); it != pendingReplayTraces_.end(); ++it) {
+                    if (it->button != btn || it->qpcReplayEnter == 0) {
+                        continue;
+                    }
+                    if (isDown && it->qpcInjDownEnter == 0) {
+                        it->qpcInjDownEnter = qpcEnter;
+                        it->qpcInjDownExit = qpcExit;
+                        it->injDownFlags = ms->flags;
+                        it->injDownExtraInfo = ms->dwExtraInfo;
+                        if (!exactExtra) {
+                            it->injFallbackMatched = true;
+                        }
+                        break;
+                    }
+                    if (!isDown && it->qpcInjUpEnter == 0) {
+                        it->qpcInjUpEnter = qpcEnter;
+                        it->qpcInjUpExit = qpcExit;
+                        it->injUpFlags = ms->flags;
+                        it->injUpExtraInfo = ms->dwExtraInfo;
+                        if (!exactExtra) {
+                            it->injFallbackMatched = true;
+                        }
+                        if (completedLatencyLogs_.size() < 64) {
+                            completedLatencyLogs_.push_back(*it);
+                        }
+                        pendingReplayTraces_.erase(it);
+                        if (hostHwnd_ && IsWindow(hostHwnd_)) {
+                            PostMessageW(hostHwnd_, WM_APP_MOUSE_LATENCY_FLUSH, 0, 0);
+                        }
+                        break;
+                    }
+                }
+            }
+            return 0;
+        }
+
+        const size_t traceIdx = TraceSlotIndex(btn);
+        const bool trackPhysicalDown =
+            logEnabled && isDown && traceIdx < activeTraces_.size() &&
+            processor_.GetButtonState(btn) == ChordButtonState::Idle;
+        const bool trackPhysicalUp =
+            logEnabled && !isDown && traceIdx < activeTraces_.size() &&
+            activeTraces_[traceIdx].active;
+
+        int64_t qpcRefreshEnd = 0;
+        if (isDown &&
+            processor_.GetButtonState(btn) == ChordButtonState::Idle &&
+            processor_.HasBindingForButton(btn)) {
+            RefreshForegroundMode();
+            if (logEnabled) {
+                qpcRefreshEnd = QueryQpcNow();
+            }
+        }
+
+        const uint64_t nowMs = GetTickCount64();
         MouseChordInput in{};
         in.type = isDown ? MouseChordEventType::ButtonDown : MouseChordEventType::ButtonUp;
         in.button = btn;
-        in.nowMs = GetTickCount64();
+        in.nowMs = nowMs;
         in.extraInfo = ms->dwExtraInfo;
-        in.modifiers = s_instance->processor_.UsesModifiers() ? QueryCurrentModifiers() : MouseMod_None;
+        in.modifiers = processor_.UsesModifiers() ? QueryCurrentModifiers() : MouseMod_None;
 
-        const MouseChordOutput out = s_instance->processor_.ProcessEvent(in);
-        s_instance->SyncWatchdogTimer();
+        const MouseChordOutput out = processor_.ProcessEvent(in);
+        SyncWatchdogTimer();
 
-        if (out.replayTap != MouseButtonTrigger::None && s_instance->hostHwnd_ && IsWindow(s_instance->hostHwnd_)) {
-            PostMessageW(s_instance->hostHwnd_, WM_APP_MOUSE_CHORD_REPLAY, static_cast<WPARAM>(out.replayTap), 0);
+        int64_t qpcPostReplay = 0;
+        if (out.replayTap != MouseButtonTrigger::None && hostHwnd_ && IsWindow(hostHwnd_)) {
+            PostMessageW(hostHwnd_, WM_APP_MOUSE_CHORD_REPLAY, static_cast<WPARAM>(out.replayTap), 0);
+            if (logEnabled) {
+                qpcPostReplay = QueryQpcNow();
+            }
         }
-        if (out.swallow) {
-            return 1;
+
+        if (logEnabled) {
+            const int64_t qpcExit = QueryQpcNow();
+            if (trackPhysicalDown) {
+                MouseTapLatencyRecord& tr = activeTraces_[traceIdx];
+                tr = {};
+                tr.active = true;
+                tr.button = btn;
+                tr.configuredMode = buttonMode_;
+                tr.deferredTap = processor_.IsDeferredTapEnabled();
+                tr.bypassed = processor_.IsBypassed();
+                tr.swallowedDown = out.swallow;
+                tr.downFlags = ms->flags;
+                tr.downExtraInfo = ms->dwExtraInfo;
+                tr.downTick64 = nowMs;
+                tr.downQueueLagMs = static_cast<int32_t>(GetTickCount() - ms->time);
+                tr.qpcFreq = qpcFreq_;
+                tr.qpcDownEnter = qpcEnter;
+                tr.qpcDownRefreshEnd = qpcRefreshEnd;
+                tr.qpcDownExit = qpcExit;
+            } else if (trackPhysicalUp) {
+                MouseTapLatencyRecord tr = activeTraces_[traceIdx];
+                activeTraces_[traceIdx] = {};
+                tr.active = false;
+                tr.swallowedUp = out.swallow;
+                tr.replayed = (out.replayTap != MouseButtonTrigger::None);
+                tr.upFlags = ms->flags;
+                tr.upExtraInfo = ms->dwExtraInfo;
+                tr.upTick64 = nowMs;
+                tr.upQueueLagMs = static_cast<int32_t>(GetTickCount() - ms->time);
+                tr.qpcUpEnter = qpcEnter;
+                tr.qpcUpPostReplay = qpcPostReplay;
+                tr.qpcUpExit = qpcExit;
+                if (tr.replayed) {
+                    tr.traceId = nextTraceId_++;
+                    if (nextTraceId_ == 0) nextTraceId_ = 1;
+                    if (pendingReplayTraces_.size() >= 16) {
+                        pendingReplayTraces_.erase(pendingReplayTraces_.begin());
+                    }
+                    pendingReplayTraces_.push_back(tr);
+                } else {
+                    if (completedLatencyLogs_.size() < 64) {
+                        completedLatencyLogs_.push_back(tr);
+                    }
+                    if (hostHwnd_ && IsWindow(hostHwnd_)) {
+                        PostMessageW(hostHwnd_, WM_APP_MOUSE_LATENCY_FLUSH, 0, 0);
+                    }
+                }
+            }
         }
-        return CallNextHookEx(nullptr, nCode, wParam, lParam);
+
+        return out.swallow ? 1 : 0;
     }
 
     if (wParam == WM_MOUSEWHEEL) {
@@ -866,16 +1410,23 @@ LRESULT CALLBACK GlobalMouseHook::LowLevelMouseProc(int nCode, WPARAM wParam, LP
         in.wheelDelta = wheelDelta;
         in.nowMs = GetTickCount64();
         in.extraInfo = ms->dwExtraInfo;
-        in.modifiers = s_instance->processor_.UsesModifiers() ? QueryCurrentModifiers() : MouseMod_None;
+        in.modifiers = processor_.UsesModifiers() ? QueryCurrentModifiers() : MouseMod_None;
 
-        const MouseChordOutput out = s_instance->processor_.ProcessEvent(in);
+        const MouseChordOutput out = processor_.ProcessEvent(in);
         if (out.swallow) {
-            if (out.wheelTarget != MouseChordTarget::None && s_instance->hostHwnd_ && IsWindow(s_instance->hostHwnd_)) {
+            if (latencyLogEnabled_) {
+                for (auto& tr : activeTraces_) {
+                    if (tr.active) {
+                        tr.hasWheel = true;
+                    }
+                }
+            }
+            if (out.wheelTarget != MouseChordTarget::None && hostHwnd_ && IsWindow(hostHwnd_)) {
                 const WORD targetAndStep = MAKEWORD(
                     static_cast<uint8_t>(out.wheelTarget),
                     static_cast<uint8_t>(std::clamp(out.stepOverride, 0, 50)));
                 PostMessageW(
-                    s_instance->hostHwnd_,
+                    hostHwnd_,
                     WM_APP_MOUSE_CHORD_WHEEL,
                     MAKEWPARAM(targetAndStep, static_cast<WORD>(static_cast<short>(out.wheelDelta))),
                     static_cast<LPARAM>(out.chordGeneration));
@@ -883,15 +1434,15 @@ LRESULT CALLBACK GlobalMouseHook::LowLevelMouseProc(int nCode, WPARAM wParam, LP
             return 1;
         }
 
-        if (s_instance->trayHoverRequested_ && s_instance->onTrayMouseEvent_) {
-            if (s_instance->onTrayMouseEvent_(nCode, wParam, ms)) {
+        if (trayHoverRequested_ && onTrayMouseEvent_) {
+            if (onTrayMouseEvent_(nCode, wParam, ms)) {
                 return 1;
             }
         }
-        return CallNextHookEx(nullptr, nCode, wParam, lParam);
+        return 0;
     }
 
-    return CallNextHookEx(nullptr, nCode, wParam, lParam);
+    return 0;
 }
 
 void CALLBACK GlobalMouseHook::WinEventProc(
@@ -904,7 +1455,7 @@ void CALLBACK GlobalMouseHook::WinEventProc(
     DWORD)
 {
     if (s_instance != nullptr && event == EVENT_SYSTEM_FOREGROUND) {
-        s_instance->RefreshForegroundBypass();
+        s_instance->RefreshForegroundMode();
         s_instance->SyncWatchdogTimer();
     }
 }

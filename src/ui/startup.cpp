@@ -6,6 +6,7 @@
 #include <sddl.h>
 #include <taskschd.h>
 
+#include <cwctype>
 #include <string>
 #include <vector>
 
@@ -91,19 +92,107 @@ HRESULT ConnectTaskService(ComPtr<ITaskService>& outService, ComPtr<ITaskFolder>
 
 } // namespace
 
+bool StartupManager::MatchesExecutablePath(std::wstring_view commandLine, std::wstring_view exePath) noexcept {
+    auto trim = [](std::wstring_view s) noexcept {
+        while (!s.empty() && (std::iswspace(s.front()) || s.front() == L'\0')) {
+            s.remove_prefix(1);
+        }
+        while (!s.empty() && (std::iswspace(s.back()) || s.back() == L'\0')) {
+            s.remove_suffix(1);
+        }
+        return s;
+    };
+
+    commandLine = trim(commandLine);
+    exePath = trim(exePath);
+    if (commandLine.empty() || exePath.empty()) {
+        return false;
+    }
+
+    auto equalsIgnoreCase = [](std::wstring_view a, std::wstring_view b) noexcept {
+        if (a.size() != b.size()) {
+            return false;
+        }
+        return CompareStringOrdinal(
+                   a.data(), static_cast<int>(a.size()),
+                   b.data(), static_cast<int>(b.size()),
+                   TRUE) == CSTR_EQUAL;
+    };
+
+    if (commandLine.front() == L'"') {
+        const size_t closeQuote = commandLine.find(L'"', 1);
+        if (closeQuote == std::wstring_view::npos) {
+            return false;
+        }
+        std::wstring_view extracted = commandLine;
+        extracted.remove_prefix(1);
+        extracted.remove_suffix(commandLine.size() - closeQuote);
+        extracted = trim(extracted);
+        return equalsIgnoreCase(extracted, exePath);
+    }
+
+    if (equalsIgnoreCase(commandLine, exePath)) {
+        return true;
+    }
+    if (commandLine.size() > exePath.size() && std::iswspace(commandLine[exePath.size()])) {
+        std::wstring_view prefix = commandLine;
+        prefix.remove_suffix(commandLine.size() - exePath.size());
+        if (equalsIgnoreCase(prefix, exePath)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool StartupManager::IsRegistryStartupEnabled(const wchar_t* valueName) {
     if (!valueName || valueName[0] == L'\0') {
         return false;
     }
+    const std::wstring exePath = GetExeUnquotedPath();
+    if (exePath.empty()) {
+        return false;
+    }
+
     HKEY hKey = nullptr;
     if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunSubkey, 0, KEY_READ, &hKey) != ERROR_SUCCESS) {
         return false;
     }
     DWORD type = 0;
     DWORD size = 0;
-    const LONG rc = RegQueryValueExW(hKey, valueName, nullptr, &type, nullptr, &size);
+    LONG rc = RegQueryValueExW(hKey, valueName, nullptr, &type, nullptr, &size);
+    if (rc != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ) || size <= sizeof(wchar_t)) {
+        RegCloseKey(hKey);
+        return false;
+    }
+
+    std::wstring value(size / sizeof(wchar_t) + 1, L'\0');
+    DWORD readBytes = size;
+    rc = RegQueryValueExW(hKey, valueName, nullptr, &type, reinterpret_cast<BYTE*>(value.data()), &readBytes);
     RegCloseKey(hKey);
-    return rc == ERROR_SUCCESS && (type == REG_SZ || type == REG_EXPAND_SZ) && size > sizeof(wchar_t);
+    if (rc != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ)) {
+        return false;
+    }
+    value.resize(readBytes / sizeof(wchar_t));
+    while (!value.empty() && value.back() == L'\0') {
+        value.pop_back();
+    }
+
+    if (type == REG_EXPAND_SZ && !value.empty()) {
+        const DWORD needed = ExpandEnvironmentStringsW(value.c_str(), nullptr, 0);
+        if (needed > 0) {
+            std::wstring expanded(needed, L'\0');
+            const DWORD written = ExpandEnvironmentStringsW(value.c_str(), expanded.data(), needed);
+            if (written > 0 && written <= needed) {
+                expanded.resize(written);
+                while (!expanded.empty() && expanded.back() == L'\0') {
+                    expanded.pop_back();
+                }
+                value = std::move(expanded);
+            }
+        }
+    }
+
+    return MatchesExecutablePath(value, exePath);
 }
 
 bool StartupManager::SetRegistryStartupEnabled(bool enabled, const wchar_t* valueName) {
@@ -153,10 +242,47 @@ bool StartupManager::IsScheduledTaskEnabled(const wchar_t* taskName) {
     }
 
     VARIANT_BOOL enabled = VARIANT_FALSE;
-    if (FAILED(task->get_Enabled(&enabled))) {
+    if (FAILED(task->get_Enabled(&enabled)) || enabled != VARIANT_TRUE) {
         return false;
     }
-    return enabled == VARIANT_TRUE;
+
+    const std::wstring exePath = GetExeUnquotedPath();
+    if (exePath.empty()) {
+        return false;
+    }
+
+    ComPtr<ITaskDefinition> def;
+    if (FAILED(task->get_Definition(def.ReleaseAndGetAddressOf())) || !def) {
+        return false;
+    }
+    ComPtr<IActionCollection> actions;
+    if (FAILED(def->get_Actions(actions.ReleaseAndGetAddressOf())) || !actions) {
+        return false;
+    }
+    LONG count = 0;
+    if (FAILED(actions->get_Count(&count)) || count <= 0) {
+        return false;
+    }
+
+    for (LONG i = 1; i <= count; ++i) {
+        ComPtr<IAction> action;
+        if (FAILED(actions->get_Item(i, action.ReleaseAndGetAddressOf())) || !action) {
+            continue;
+        }
+        ComPtr<IExecAction> execAction;
+        if (FAILED(action->QueryInterface(IID_IExecAction, execAction.ReleaseAndVoidAddressOf())) || !execAction) {
+            continue;
+        }
+        BSTR rawPath = nullptr;
+        if (SUCCEEDED(execAction->get_Path(&rawPath)) && rawPath != nullptr) {
+            const bool matched = MatchesExecutablePath(rawPath, exePath);
+            SysFreeString(rawPath);
+            if (matched) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 bool StartupManager::SetScheduledTaskEnabled(bool enabled, const wchar_t* taskName) {

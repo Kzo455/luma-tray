@@ -115,6 +115,11 @@ void FlyoutWindow::Shutdown() {
         DestroyWindow(hwnd_);
         hwnd_ = nullptr;
     }
+    draggingSliderIdx_ = -1;
+    draggingMonitorId_.clear();
+    hoveredSliderIdx_ = -1;
+    hoveredButton_ = 0;
+    callbacks_ = {};
     smallFormat_.Reset();
     labelFormat_.Reset();
     titleFormat_.Reset();
@@ -152,8 +157,28 @@ void FlyoutWindow::UpdateData(const std::vector<MonitorInfo>& monitors, const Ap
             controllableMonitors_.push_back(m);
         }
     }
-    if (draggingSliderIdx_ >= static_cast<int>(controllableMonitors_.size())) {
-        draggingSliderIdx_ = -1;
+    if (draggingSliderIdx_ >= 0 || !draggingMonitorId_.empty()) {
+        int matchedIdx = -1;
+        if (!draggingMonitorId_.empty()) {
+            for (size_t i = 0; i < controllableMonitors_.size(); ++i) {
+                if (controllableMonitors_[i].id == draggingMonitorId_) {
+                    matchedIdx = static_cast<int>(i);
+                    break;
+                }
+            }
+        }
+        if (matchedIdx >= 0) {
+            draggingSliderIdx_ = matchedIdx;
+        } else {
+            draggingSliderIdx_ = -1;
+            draggingMonitorId_.clear();
+            if (hwnd_ && GetCapture() == hwnd_) {
+                ReleaseCapture();
+            }
+        }
+    }
+    if (hoveredSliderIdx_ >= static_cast<int>(controllableMonitors_.size())) {
+        hoveredSliderIdx_ = -1;
     }
     RecalcLayout(nullptr);
     if (hwnd_ && IsWindowVisible(hwnd_)) {
@@ -163,7 +188,7 @@ void FlyoutWindow::UpdateData(const std::vector<MonitorInfo>& monitors, const Ap
 
 void FlyoutWindow::ShowNearAnchor(const RECT* anchorRect) {
     if (!hwnd_) return;
-    RecalcLayout(anchorRect);
+    RecalcLayout(anchorRect, true, true);
     ShowWindow(hwnd_, SW_SHOW);
     SetForegroundWindow(hwnd_);
     InvalidateRect(hwnd_, nullptr, FALSE);
@@ -171,9 +196,12 @@ void FlyoutWindow::ShowNearAnchor(const RECT* anchorRect) {
 
 void FlyoutWindow::Hide() {
     if (!hwnd_) return;
-    if (draggingSliderIdx_ >= 0) {
-        ReleaseCapture();
+    if (draggingSliderIdx_ >= 0 || !draggingMonitorId_.empty()) {
         draggingSliderIdx_ = -1;
+        draggingMonitorId_.clear();
+        if (GetCapture() == hwnd_) {
+            ReleaseCapture();
+        }
     }
     lastWheelSliderIdx_ = -1;
     wheelRemainder_ = 0;
@@ -188,7 +216,7 @@ bool FlyoutWindow::WasRecentlyDismissed(uint64_t nowMs, uint64_t thresholdMs) co
     return lastDeactivatedMs_ > 0 && nowMs >= lastDeactivatedMs_ && (nowMs - lastDeactivatedMs_) <= thresholdMs;
 }
 
-void FlyoutWindow::RecalcLayout(const RECT* anchorRect, bool queryWindowDpi) {
+void FlyoutWindow::RecalcLayout(const RECT* anchorRect, bool queryWindowDpi, bool forcePlacement) {
     if (!hwnd_) return;
 
     struct ReentrancyGuard {
@@ -221,6 +249,18 @@ void FlyoutWindow::RecalcLayout(const RECT* anchorRect, bool queryWindowDpi) {
     }
     if (dpi_ == 0) {
         dpi_ = 96;
+    }
+
+    const int currentRowCount = controllableMonitors_.empty()
+        ? -1
+        : static_cast<int>(controllableMonitors_.size());
+    const bool layoutChanged =
+        forcePlacement ||
+        (anchorRect != nullptr) ||
+        (currentRowCount != lastLayoutRowCount_) ||
+        (dpi_ != lastLayoutDpi_);
+    if (!layoutChanged) {
+        return;
     }
 
     int wPx = 0;
@@ -303,6 +343,9 @@ void FlyoutWindow::RecalcLayout(const RECT* anchorRect, bool queryWindowDpi) {
         }
     }
 
+    lastLayoutRowCount_ = currentRowCount;
+    lastLayoutDpi_ = dpi_;
+
     if (renderTarget_) {
         renderTarget_->Resize(D2D1::SizeU(static_cast<UINT32>(wPx), static_cast<UINT32>(hPx)));
         renderTarget_->SetDpi(static_cast<float>(dpi_), static_cast<float>(dpi_));
@@ -381,7 +424,9 @@ void FlyoutWindow::Paint() {
     ComPtr<ID2D1SolidColorBrush> brush;
     renderTarget_->CreateSolidColorBrush(fgCol, brush.ReleaseAndGetAddressOf());
     if (!brush) {
-        renderTarget_->EndDraw();
+        if (renderTarget_->EndDraw() == D2DERR_RECREATE_TARGET) {
+            DiscardDeviceResources();
+        }
         return;
     }
 
@@ -427,6 +472,7 @@ void FlyoutWindow::Paint() {
     if (controllableMonitors_.empty()) {
         if (labelFormat_) {
             brush->SetColor(subFgCol);
+            labelFormat_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             const std::wstring msg = L"No WMI, DDC/CI, or HDR monitors detected.";
             renderTarget_->DrawTextW(msg.c_str(), static_cast<UINT32>(msg.size()), labelFormat_.Get(),
                                      D2D1::RectF(20.0f, kHeaderHeightDip + 12.0f, widthDip - 20.0f, kHeaderHeightDip + 40.0f),
@@ -610,6 +656,7 @@ LRESULT FlyoutWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             const int idx = HitTestSlider(dipX, dipY);
             if (idx >= 0 && idx < static_cast<int>(controllableMonitors_.size())) {
                 draggingSliderIdx_ = idx;
+                draggingMonitorId_ = controllableMonitors_[idx].id;
                 SetCapture(hwnd_);
                 const int val = BrightnessFromSliderX(dipX);
                 if (callbacks_.onSetMonitorBrightness) {
@@ -656,9 +703,21 @@ LRESULT FlyoutWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
 
         case WM_LBUTTONUP:
-            if (draggingSliderIdx_ >= 0) {
-                ReleaseCapture();
+            if (draggingSliderIdx_ >= 0 || !draggingMonitorId_.empty()) {
                 draggingSliderIdx_ = -1;
+                draggingMonitorId_.clear();
+                if (GetCapture() == hwnd_) {
+                    ReleaseCapture();
+                }
+                InvalidateRect(hwnd_, nullptr, FALSE);
+            }
+            return 0;
+
+        case WM_CAPTURECHANGED:
+            if (reinterpret_cast<HWND>(lParam) != hwnd_ &&
+                (draggingSliderIdx_ >= 0 || !draggingMonitorId_.empty())) {
+                draggingSliderIdx_ = -1;
+                draggingMonitorId_.clear();
                 InvalidateRect(hwnd_, nullptr, FALSE);
             }
             return 0;
@@ -712,6 +771,15 @@ LRESULT FlyoutWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             return 0;
         }
+
+        case WM_CLOSE:
+            Hide();
+            return 0;
+
+        case WM_NCDESTROY:
+            SetWindowLongPtrW(hwnd_, GWLP_USERDATA, 0);
+            hwnd_ = nullptr;
+            return 0;
 
         default:
             break;

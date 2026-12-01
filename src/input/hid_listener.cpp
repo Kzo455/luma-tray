@@ -141,8 +141,8 @@ std::vector<HidTriggeredAction> HidInputProcessor::ProcessReport(
 
     // If no pressed matching button was in this button-capable report, release held state for this device
     if (!heldButtonStillPressed && existingHeldIt != heldDevices_.end()) {
-        // An empty button report (or a report with other non-matching buttons) indicates release
-        if (hasAnyButtonEvent || report.events.empty()) {
+        // Release when this report carried button state (button events, empty report, or button-capable reportId)
+        if (hasAnyButtonEvent || report.events.empty() || report.includesButtonState) {
             heldDevices_.erase(existingHeldIt);
         }
     }
@@ -200,6 +200,8 @@ bool HidListener::Initialize(HWND hwnd, const AppConfig& config, ActionCallback 
     hwnd_ = hwnd;
     onAction_ = std::move(onAction);
     onInspector_ = std::move(onInspector);
+    inspectorLogPath_ = ConfigManager::GetInspectorLogPath();
+    inspectorDirCreated_ = false;
     processor_.SetBindings(config.hidBindings);
     processor_.SetInspectorEnabled(config.hidInspector);
     initialized_ = true;
@@ -229,6 +231,9 @@ void HidListener::Shutdown() noexcept {
     UnregisterDevices();
     deviceCache_.clear();
     processor_.ClearHeld();
+    hwnd_ = nullptr;
+    onAction_ = nullptr;
+    onInspector_ = nullptr;
     initialized_ = false;
 }
 
@@ -245,16 +250,31 @@ bool HidListener::RegisterDevices() {
 
     UnregisterDevices();
 
-    std::set<uint16_t> pages;
-    pages.insert(0x0C); // Always listen to Consumer Page
+    std::set<uint16_t> pageOnlyPages;
+    std::set<std::pair<uint16_t, uint16_t>> specificUsages;
+    std::set<uint16_t> boundPages;
+
+    if (processor_.InspectorEnabled()) {
+        pageOnlyPages.insert(0x0C);
+    } else {
+        specificUsages.insert({0x0C, 0x01}); // Consumer Control
+    }
 
     for (const auto& b : processor_.Bindings()) {
-        if (b.usagePage != 0) {
-            pages.insert(b.usagePage);
+        if (b.usagePage == 0) continue;
+        boundPages.insert(b.usagePage);
+        if (b.usagePage == 0x01) {
+            // Never register RIDEV_PAGEONLY on Generic Desktop (0x01) because that subscribes
+            // to all mouse (0x02) & keyboard (0x06) WM_INPUT traffic globally.
+            if (b.usage != 0 && b.usage != 0x02 && b.usage != 0x06) {
+                specificUsages.insert({b.usagePage, b.usage});
+            }
+        } else {
+            pageOnlyPages.insert(b.usagePage);
         }
     }
 
-    // In Inspector mode, also register all connected non-mouse/keyboard HID pages
+    // In Inspector mode, register connected non-mouse/keyboard/touchpad/sensor HID pages
     if (processor_.InspectorEnabled()) {
         UINT numDevices = 0;
         if (GetRawInputDeviceList(nullptr, &numDevices, sizeof(RAWINPUTDEVICELIST)) == 0 && numDevices > 0) {
@@ -268,9 +288,18 @@ bool HidListener::RegisterDevices() {
                     if (GetRawInputDeviceInfoW(devList[i].hDevice, RIDI_DEVICEINFO, &rdi, &sz) != static_cast<UINT>(-1)) {
                         const uint16_t up = rdi.hid.usUsagePage;
                         const uint16_t u = rdi.hid.usUsage;
-                        // Skip standard mouse/keyboard generic desktop pages unless explicitly bound
-                        if (up == 0x01 && (u == 0x02 || u == 0x06)) continue;
-                        if (up != 0) pages.insert(up);
+                        if (up == 0) continue;
+                        if (up == 0x01) {
+                            if (u != 0 && u != 0x02 && u != 0x06) {
+                                specificUsages.insert({up, u});
+                            }
+                            continue;
+                        }
+                        // Skip noisy Digitizer/Touchpad (0x0D) and Sensor (0x20) pages unless explicitly bound
+                        if ((up == 0x0D || up == 0x20) && boundPages.find(up) == boundPages.end()) {
+                            continue;
+                        }
+                        pageOnlyPages.insert(up);
                     }
                 }
             }
@@ -279,20 +308,26 @@ bool HidListener::RegisterDevices() {
 
     std::vector<RAWINPUTDEVICE> rids;
     std::vector<RegisteredDevice> pendingRegs;
-    for (uint16_t page : pages) {
+    for (uint16_t page : pageOnlyPages) {
         RAWINPUTDEVICE rid{};
         rid.usUsagePage = page;
-        const bool pageOnly = !(page == 0x0C && !processor_.InspectorEnabled());
-        if (!pageOnly) {
-            rid.usUsage = 0x01;
-            rid.dwFlags = RIDEV_INPUTSINK | RIDEV_DEVNOTIFY;
-        } else {
-            rid.usUsage = 0x00;
-            rid.dwFlags = RIDEV_PAGEONLY | RIDEV_INPUTSINK | RIDEV_DEVNOTIFY;
-        }
+        rid.usUsage = 0x00;
+        rid.dwFlags = RIDEV_PAGEONLY | RIDEV_INPUTSINK | RIDEV_DEVNOTIFY;
         rid.hwndTarget = hwnd_;
         rids.push_back(rid);
-        pendingRegs.push_back({page, rid.usUsage, pageOnly});
+        pendingRegs.push_back({page, 0x00, true});
+    }
+    for (const auto& [page, usage] : specificUsages) {
+        if (pageOnlyPages.find(page) != pageOnlyPages.end()) {
+            continue;
+        }
+        RAWINPUTDEVICE rid{};
+        rid.usUsagePage = page;
+        rid.usUsage = usage;
+        rid.dwFlags = RIDEV_INPUTSINK | RIDEV_DEVNOTIFY;
+        rid.hwndTarget = hwnd_;
+        rids.push_back(rid);
+        pendingRegs.push_back({page, usage, false});
     }
 
     bool anyOk = false;
@@ -458,9 +493,25 @@ bool HidListener::HandleRawInput(LPARAM lParam, uint64_t nowMs) {
         rep.vendorId = cached->vendorId;
         rep.productId = cached->productId;
         rep.deviceName = cached->deviceName;
+        rep.includesButtonState = false;
+
+        bool reportHasButtons = false;
+        if (cached->numButtonCaps > 0) {
+            if (!cached->usesReportIds) {
+                reportHasButtons = true;
+            } else {
+                const auto* btnCaps = reinterpret_cast<const HIDP_BUTTON_CAPS*>(cached->buttonCapsRaw.data());
+                for (uint16_t bIdx = 0; bIdx < cached->numButtonCaps; ++bIdx) {
+                    if (btnCaps[bIdx].ReportID == 0 || btnCaps[bIdx].ReportID == rep.reportId) {
+                        reportHasButtons = true;
+                        break;
+                    }
+                }
+            }
+        }
 
         // 1. Read all pressed Button usages across all pages
-        ULONG maxUsages = HidP_MaxUsageListLength(HidP_Input, 0, ppd);
+        ULONG maxUsages = reportHasButtons ? HidP_MaxUsageListLength(HidP_Input, 0, ppd) : 0;
         if (maxUsages > 0) {
             std::vector<USAGE_AND_PAGE> usages(maxUsages);
             ULONG numUsages = maxUsages;
@@ -472,6 +523,7 @@ bool HidListener::HandleRawInput(LPARAM lParam, uint64_t nowMs) {
                     ppd,
                     reinterpret_cast<PCHAR>(const_cast<BYTE*>(repPtr)),
                     reportSize) == HIDP_STATUS_SUCCESS) {
+                rep.includesButtonState = true;
                 for (ULONG u = 0; u < numUsages; ++u) {
                     HidUsageEvent ev{};
                     ev.usagePage = usages[u].UsagePage;
@@ -555,9 +607,13 @@ bool HidListener::HandleRawInput(LPARAM lParam, uint64_t nowMs) {
         std::vector<HidInspectorLogEntry> logs;
         auto actions = processor_.ProcessReport(rep, nowMs, processor_.InspectorEnabled() ? &logs : nullptr);
 
-        for (const auto& log : logs) {
-            AppendInspectorLog(log);
-            if (onInspector_) onInspector_(log);
+        if (!logs.empty()) {
+            AppendInspectorLogs(logs, nowMs);
+            if (onInspector_) {
+                for (const auto& log : logs) {
+                    onInspector_(log);
+                }
+            }
         }
         for (const auto& act : actions) {
             handled = true;
@@ -601,27 +657,47 @@ void HidListener::SyncRepeatTimer() {
     }
 }
 
-void HidListener::AppendInspectorLog(const HidInspectorLogEntry& entry) {
-    const std::wstring logPath = ConfigManager::GetInspectorLogPath();
-    std::error_code ec;
-    std::filesystem::create_directories(std::filesystem::path(logPath).parent_path(), ec);
+void HidListener::AppendInspectorLogs(const std::vector<HidInspectorLogEntry>& entries, uint64_t nowMs) {
+    if (entries.empty()) return;
 
-    std::ofstream out{std::filesystem::path(logPath), std::ios::app | std::ios::binary};
+    // Rate-limit noisy vendor/sensor HID streams (max 30 entries per 250ms window)
+    if (nowMs < inspectorThrottleWindowMs_ || (nowMs - inspectorThrottleWindowMs_) >= 250) {
+        inspectorThrottleWindowMs_ = nowMs;
+        inspectorThrottleCount_ = 0;
+    }
+    if (inspectorThrottleCount_ >= 30) {
+        return;
+    }
+
+    if (inspectorLogPath_.empty()) {
+        inspectorLogPath_ = ConfigManager::GetInspectorLogPath();
+    }
+    if (!inspectorDirCreated_) {
+        std::error_code ec;
+        std::filesystem::create_directories(std::filesystem::path(inspectorLogPath_).parent_path(), ec);
+        inspectorDirCreated_ = true;
+    }
+
+    std::ofstream out{std::filesystem::path(inspectorLogPath_), std::ios::app | std::ios::binary};
     if (!out.is_open()) return;
 
     SYSTEMTIME st{};
     GetLocalTime(&st);
-    out << std::setfill('0')
-        << std::setw(2) << st.wHour << ":"
-        << std::setw(2) << st.wMinute << ":"
-        << std::setw(2) << st.wSecond << "."
-        << std::setw(3) << st.wMilliseconds << " "
-        << "VID=0x" << std::uppercase << std::hex << std::setw(4) << entry.vendorId << " "
-        << "PID=0x" << std::setw(4) << entry.productId << " "
-        << "UsagePage=0x" << std::setw(2) << entry.usagePage << " "
-        << "Usage=0x" << std::setw(2) << entry.usage << " "
-        << (entry.isButton ? "Button" : "Value") << "=" << std::dec << entry.value
-        << "\n";
+    for (const auto& entry : entries) {
+        if (inspectorThrottleCount_ >= 30) break;
+        ++inspectorThrottleCount_;
+        out << std::setfill('0')
+            << std::setw(2) << st.wHour << ":"
+            << std::setw(2) << st.wMinute << ":"
+            << std::setw(2) << st.wSecond << "."
+            << std::setw(3) << st.wMilliseconds << " "
+            << "VID=0x" << std::uppercase << std::hex << std::setw(4) << entry.vendorId << " "
+            << "PID=0x" << std::setw(4) << entry.productId << " "
+            << "UsagePage=0x" << std::setw(2) << entry.usagePage << " "
+            << "Usage=0x" << std::setw(2) << entry.usage << " "
+            << (entry.isButton ? "Button" : "Value") << "=" << std::dec << entry.value
+            << "\n";
+    }
 }
 
 } // namespace luma

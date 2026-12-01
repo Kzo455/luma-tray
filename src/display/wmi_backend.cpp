@@ -8,7 +8,7 @@
 namespace luma {
 namespace {
 
-std::wstring NormalizePnpSegment(std::wstring s) {
+std::wstring NormalizePnpSegment(std::wstring s, bool stripWmiInstanceSuffix) {
     for (wchar_t& ch : s) {
         if (ch == L'#') ch = L'\\';
         ch = static_cast<wchar_t>(std::towlower(ch));
@@ -21,18 +21,23 @@ std::wstring NormalizePnpSegment(std::wstring s) {
     if (bracePos != std::wstring::npos) {
         s.resize(bracePos);
     }
-    // Strip trailing _0 suffix from WMI InstanceName
-    const auto underPos = s.rfind(L'_');
-    if (underPos != std::wstring::npos && underPos + 1 < s.size()) {
-        bool allDigits = true;
-        for (size_t i = underPos + 1; i < s.size(); ++i) {
-            if (!std::iswdigit(s[i])) {
-                allDigits = false;
-                break;
+    while (!s.empty() && s.back() == L'\\') {
+        s.pop_back();
+    }
+    // Strip trailing _0 suffix from WMI InstanceName only (never from DisplayConfig devicePath)
+    if (stripWmiInstanceSuffix) {
+        const auto underPos = s.rfind(L'_');
+        if (underPos != std::wstring::npos && underPos + 1 < s.size()) {
+            bool allDigits = true;
+            for (size_t i = underPos + 1; i < s.size(); ++i) {
+                if (!std::iswdigit(s[i])) {
+                    allDigits = false;
+                    break;
+                }
             }
-        }
-        if (allDigits) {
-            s.resize(underPos);
+            if (allDigits) {
+                s.resize(underPos);
+            }
         }
     }
     return s;
@@ -125,10 +130,10 @@ std::wstring WmiBackend::DecodeUint16SafeArray(const VARIANT& v) {
 
 bool WmiBackend::MatchesDevicePath(const std::wstring& wmiInstanceName, const std::wstring& devicePath) {
     if (wmiInstanceName.empty() || devicePath.empty()) return false;
-    const std::wstring normWmi = NormalizePnpSegment(wmiInstanceName);
-    const std::wstring normDev = NormalizePnpSegment(devicePath);
+    const std::wstring normWmi = NormalizePnpSegment(wmiInstanceName, true);
+    const std::wstring normDev = NormalizePnpSegment(devicePath, false);
     if (normWmi.empty() || normDev.empty()) return false;
-    return normWmi == normDev || normDev.find(normWmi) != std::wstring::npos || normWmi.find(normDev) != std::wstring::npos;
+    return normWmi == normDev;
 }
 
 void WmiBackend::Reset() {

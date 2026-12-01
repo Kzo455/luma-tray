@@ -32,6 +32,10 @@ constexpr UINT_PTR kRefreshDebounceTimerId = 4001;
 
 class AppController {
 public:
+    ~AppController() {
+        Shutdown();
+    }
+
     void SetElevateCallback(std::function<bool()> cb) {
         onRequestElevate_ = std::move(cb);
     }
@@ -47,7 +51,9 @@ public:
         wc.hInstance = hInst_;
         wc.hIcon = LoadIconW(hInst_, MAKEINTRESOURCEW(IDI_APP_ICON));
         wc.lpszClassName = kHostClassName;
-        RegisterClassExW(&wc);
+        if (RegisterClassExW(&wc) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+            return false;
+        }
 
         // Top-level invisible window (must NOT be HWND_MESSAGE to receive WM_POWERBROADCAST & TaskbarCreated)
         hostHwnd_ = CreateWindowExW(
@@ -97,15 +103,26 @@ public:
             ReloadConfigAndRefresh();
         };
 
-        D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2dFactory_.ReleaseAndGetAddressOf());
-        DWriteCreateFactory(
-            DWRITE_FACTORY_TYPE_SHARED,
-            __uuidof(IDWriteFactory),
-            reinterpret_cast<IUnknown**>(dwriteFactory_.ReleaseAndGetAddressOf()));
+        if (FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2dFactory_.ReleaseAndGetAddressOf()))) {
+            Shutdown();
+            return false;
+        }
+        if (FAILED(DWriteCreateFactory(
+                DWRITE_FACTORY_TYPE_SHARED,
+                __uuidof(IDWriteFactory),
+                reinterpret_cast<IUnknown**>(dwriteFactory_.ReleaseAndGetAddressOf())))) {
+            Shutdown();
+            return false;
+        }
 
-        flyout_.Initialize(hInst_, std::move(flyoutCb), d2dFactory_.Get(), dwriteFactory_.Get());
-        osd_.Initialize(hInst_, d2dFactory_.Get(), dwriteFactory_.Get());
-        audio_.Initialize(hostHwnd_);
+        if (!flyout_.Initialize(hInst_, std::move(flyoutCb), d2dFactory_.Get(), dwriteFactory_.Get()) ||
+            !osd_.Initialize(hInst_, d2dFactory_.Get(), dwriteFactory_.Get())) {
+            Shutdown();
+            return false;
+        }
+        if (!audio_.Initialize(hostHwnd_)) {
+            OutputDebugStringW(L"LumaTray: AudioController initialization failed; volume shortcuts unavailable.\n");
+        }
 
         TrayIcon::Callbacks trayCb{};
         trayCb.onLeftClick = [this]() {
@@ -147,48 +164,58 @@ public:
             return mouseHook_.IsHookActive();
         };
         StartupManager::MigrateLegacyStartupIfNeeded();
-        tray_.Initialize(hInst_, hostHwnd_, std::move(trayCb));
+        if (!tray_.Initialize(hInst_, hostHwnd_, std::move(trayCb))) {
+            // Explorer taskbar may not be ready yet at logon; TaskbarCreated will re-add the icon.
+            OutputDebugStringW(L"LumaTray: TrayIcon::Initialize did not add icon immediately; waiting for TaskbarCreated.\n");
+        }
         tray_.SetWheelStep(config_.mouseBrightnessStep);
 
-        mouseHook_.Initialize(
-            hostHwnd_,
-            config_,
-            [this](int nCode, WPARAM wParam, const MSLLHOOKSTRUCT* ms) {
-                return tray_.HandleLowLevelMouseEvent(nCode, wParam, ms);
-            });
+        if (!mouseHook_.Initialize(
+                hostHwnd_,
+                config_,
+                [this](int nCode, WPARAM wParam, const MSLLHOOKSTRUCT* ms) {
+                    return tray_.HandleLowLevelMouseEvent(nCode, wParam, ms);
+                })) {
+            Shutdown();
+            return false;
+        }
 
-        hid_.Initialize(
-            hostHwnd_,
-            config_,
-            [this](const HidTriggeredAction& act) {
-                const uint64_t now = GetTickCount64();
-                SyncResult res{};
-                if (act.isAbsolute) {
-                    res = syncEngine_->HandleHidAbsolute(act.absoluteValue, now);
-                } else {
-                    res = syncEngine_->HandleHidAction(act.action, act.stepOverride, now);
-                }
-                if (!res.writes.empty()) {
-                    monitorManager_.EnqueueWrites(res.writes);
+        if (!hid_.Initialize(
+                hostHwnd_,
+                config_,
+                [this](const HidTriggeredAction& act) {
+                    const uint64_t now = GetTickCount64();
+                    SyncResult res{};
+                    if (act.isAbsolute) {
+                        res = syncEngine_->HandleHidAbsolute(act.absoluteValue, now);
+                    } else {
+                        res = syncEngine_->HandleHidAction(act.action, act.stepOverride, now);
+                    }
+                    if (!res.writes.empty()) {
+                        monitorManager_.EnqueueWrites(res.writes);
+                        flyout_.UpdateData(syncEngine_->Monitors(), config_);
+                    }
+                    if (res.shouldShowOsd && !flyout_.IsVisible() && res.osdBrightness >= 0) {
+                        osd_.ShowBrightness(res.osdBrightness);
+                    }
+                })) {
+            OutputDebugStringW(L"LumaTray: HidListener initialization failed; HID shortcuts unavailable.\n");
+        }
+
+        if (!power_.Initialize(
+                hostHwnd_,
+                [this](int internalPct) {
+                    auto res = syncEngine_->HandleInternalPowerBrightness(internalPct, GetTickCount64());
+                    if (!res.writes.empty()) {
+                        monitorManager_.EnqueueWrites(res.writes);
+                    }
                     flyout_.UpdateData(syncEngine_->Monitors(), config_);
-                }
-                if (res.shouldShowOsd && !flyout_.IsVisible() && res.osdBrightness >= 0) {
-                    osd_.ShowBrightness(res.osdBrightness);
-                }
-            });
-
-        power_.Initialize(
-            hostHwnd_,
-            [this](int internalPct) {
-                auto res = syncEngine_->HandleInternalPowerBrightness(internalPct, GetTickCount64());
-                if (!res.writes.empty()) {
-                    monitorManager_.EnqueueWrites(res.writes);
-                }
-                flyout_.UpdateData(syncEngine_->Monitors(), config_);
-            },
-            [this]() {
-                ScheduleRefreshDebounce(1200);
-            });
+                },
+                [this]() {
+                    ScheduleRefreshDebounce(1200);
+                })) {
+            OutputDebugStringW(L"LumaTray: PowerListener initialization failed.\n");
+        }
 
         monitorManager_.Start(hostHwnd_);
         return true;
@@ -209,8 +236,9 @@ public:
         d2dFactory_.Reset();
         monitorManager_.Stop();
         if (hostHwnd_) {
-            DestroyWindow(hostHwnd_);
+            HWND hwnd = hostHwnd_;
             hostHwnd_ = nullptr;
+            DestroyWindow(hwnd);
         }
     }
 
@@ -236,7 +264,7 @@ private:
         }
 
         if (self) {
-            return self->HandleMessage(msg, wParam, lParam);
+            return self->HandleMessage(hwnd, msg, wParam, lParam);
         }
         return DefWindowProcW(hwnd, msg, wParam, lParam);
     }
@@ -496,6 +524,37 @@ private:
                 ApplyMouseShortcutChange();
                 break;
 
+            case IDM_MOUSE_BTN_MODE_AUTO:
+                config_.mouseButtonMode = MouseButtonMode::Auto;
+                ApplyMouseShortcutChange();
+                break;
+            case IDM_MOUSE_BTN_MODE_DEFER:
+                config_.mouseButtonMode = MouseButtonMode::AlwaysDefer;
+                ApplyMouseShortcutChange();
+                break;
+            case IDM_MOUSE_BTN_MODE_PASSTHROUGH:
+                config_.mouseButtonMode = MouseButtonMode::AlwaysPassThrough;
+                ApplyMouseShortcutChange();
+                break;
+
+            case IDM_MOUSE_TOGGLE_LATENCY_LOG:
+                config_.mouseLatencyLog = !config_.mouseLatencyLog;
+                ApplyMouseShortcutChange();
+                break;
+
+            case IDM_MOUSE_OPEN_LATENCY_LOG: {
+                mouseHook_.FlushLatencyLogs();
+                const std::wstring logPath = ConfigManager::GetMouseLatencyLogPath();
+                std::error_code ec;
+                std::filesystem::create_directories(std::filesystem::path(logPath).parent_path(), ec);
+                if (!std::filesystem::exists(std::filesystem::path(logPath), ec)) {
+                    std::ofstream f{std::filesystem::path(logPath), std::ios::binary};
+                    f << "# LumaTray Mouse Chord QPC Latency Log (us = microseconds, ms = milliseconds)\n";
+                }
+                ShellExecuteW(nullptr, L"open", logPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                break;
+            }
+
             case IDM_TOGGLE_OSD:
                 config_.showOsd = !config_.showOsd;
                 syncEngine_->UpdateConfig(config_);
@@ -520,7 +579,8 @@ private:
             }
             case IDM_OPEN_CONFIG: {
                 const std::wstring cfgPath = ConfigManager::GetDefaultConfigPath();
-                if (!std::filesystem::exists(std::filesystem::path(cfgPath))) {
+                std::error_code ec;
+                if (!std::filesystem::exists(std::filesystem::path(cfgPath), ec)) {
                     ConfigManager::SaveToFile(cfgPath, config_);
                 }
                 ShellExecuteW(nullptr, L"open", cfgPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
@@ -530,9 +590,29 @@ private:
             case IDM_REFRESH_MONITORS:
                 ReloadConfigAndRefresh();
                 break;
-            case IDM_TOGGLE_STARTUP:
-                StartupManager::SetEnabled(!StartupManager::IsEnabled());
+            case IDM_TOGGLE_STARTUP: {
+                const bool wantEnabled = !StartupManager::IsEnabled();
+                if (!StartupManager::SetEnabled(wantEnabled)) {
+                    if (!wantEnabled && !IsProcessElevated() &&
+                        StartupManager::IsScheduledTaskEnabled() && onRequestElevate_) {
+                        const int choice = MessageBoxW(
+                            hostHwnd_,
+                            L"An elevated startup task already exists and cannot be modified without Administrator privileges.\n\nRelaunch LumaTray as Administrator?",
+                            L"LumaTray",
+                            MB_YESNO | MB_ICONINFORMATION);
+                        if (choice == IDYES && onRequestElevate_()) {
+                            PostQuitMessage(0);
+                        }
+                    } else {
+                        MessageBoxW(
+                            hostHwnd_,
+                            L"Failed to update Windows startup configuration.",
+                            L"LumaTray",
+                            MB_OK | MB_ICONWARNING);
+                    }
+                }
                 break;
+            }
             case IDM_RUN_AS_ADMIN:
                 if (!IsProcessElevated() && onRequestElevate_ && onRequestElevate_()) {
                     PostQuitMessage(0);
@@ -546,7 +626,7 @@ private:
         }
     }
 
-    LRESULT HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
+    LRESULT HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         if (tray_.HandleTaskbarCreated(msg)) {
             return 0;
         }
@@ -607,6 +687,10 @@ private:
 
             case WM_APP_MOUSE_CHORD_REPLAY:
                 mouseHook_.HandleReplayMessage(wParam);
+                return 0;
+
+            case WM_APP_MOUSE_LATENCY_FLUSH:
+                mouseHook_.FlushLatencyLogs();
                 return 0;
 
             case WM_APP_AUDIO_ENDPOINT_CHANGED:
@@ -696,10 +780,17 @@ private:
                 PostQuitMessage(0);
                 return 0;
 
+            case WM_NCDESTROY:
+                SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                if (hostHwnd_ == hwnd) {
+                    hostHwnd_ = nullptr;
+                }
+                return 0;
+
             default:
                 break;
         }
-        return DefWindowProcW(hostHwnd_, msg, wParam, lParam);
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
     }
 
     HINSTANCE hInst_ = nullptr;
@@ -707,7 +798,6 @@ private:
     AppConfig config_{};
     std::unique_ptr<SyncEngine> syncEngine_;
     MonitorManager monitorManager_;
-    TrayIcon tray_;
     ComPtr<ID2D1Factory> d2dFactory_;
     ComPtr<IDWriteFactory> dwriteFactory_;
     FlyoutWindow flyout_;
@@ -716,6 +806,7 @@ private:
     HidListener hid_;
     GlobalMouseHook mouseHook_;
     PowerListener power_;
+    TrayIcon tray_;
     WheelDeltaAccumulator brightnessChordAccum_;
     WheelDeltaAccumulator volumeChordAccum_;
     uint32_t lastBrightnessChordGen_ = 0;
