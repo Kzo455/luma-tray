@@ -40,34 +40,123 @@ impl CoalescingQueue {
         }
     }
 
-    pub fn push_brightness(&self, _monitor_id: String, _target_brightness: i32, _seq: u64) {
-        todo!("port CoalescingQueue::PushBrightness")
+    pub fn push_brightness(&self, monitor_id: String, target_brightness: i32, seq: u64) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            for cmd in &mut state.writes {
+                if cmd.monitor_id == monitor_id {
+                    cmd.target_brightness = target_brightness;
+                    cmd.seq = seq;
+                    drop(state);
+                    self.cv.notify_one();
+                    return;
+                }
+            }
+            state.writes.push(BrightnessCommand {
+                monitor_id,
+                target_brightness,
+                seq,
+            });
+        }
+        self.cv.notify_one();
     }
 
     pub fn push_refresh(&self) {
-        todo!("port CoalescingQueue::PushRefresh")
+        {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.refresh_requested = true;
+        }
+        self.cv.notify_one();
     }
 
     pub fn push_stop(&self) {
-        todo!("port CoalescingQueue::PushStop")
+        {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.stop_requested = true;
+        }
+        self.cv.notify_all();
     }
 
     pub fn reset(&self) {
-        todo!("port CoalescingQueue::Reset")
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.writes.clear();
+        state.refresh_requested = false;
+        state.stop_requested = false;
     }
 
     /// Blocks until work or stop is queued. Returns `(continue_running, stop, refresh, writes)`.
     pub fn wait_and_pop_batch(&self) -> (bool, bool, bool, Vec<BrightnessCommand>) {
-        todo!("port CoalescingQueue::WaitAndPopBatch")
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        while !(state.stop_requested || state.refresh_requested || !state.writes.is_empty()) {
+            state = self.cv.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+
+        let stop = state.stop_requested;
+        let refresh = state.refresh_requested;
+        state.refresh_requested = false;
+        let writes = std::mem::take(&mut state.writes);
+
+        (!stop, stop, refresh, writes)
     }
 
     pub fn pending_write_count(&self) -> usize {
-        todo!("port CoalescingQueue::PendingWriteCount")
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.writes.len()
     }
 }
 
 impl Default for CoalescingQueue {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::thread;
+
+    #[test]
+    fn test_coalescing_queue() {
+        let q = Arc::new(CoalescingQueue::new());
+        q.push_brightness("MON_A".into(), 10, 1);
+        q.push_brightness("MON_B".into(), 40, 2);
+        q.push_brightness("MON_A".into(), 35, 3);
+        q.push_brightness("MON_A".into(), 85, 4);
+        q.push_brightness("MON_B".into(), 60, 5);
+        q.push_refresh();
+        q.push_refresh();
+
+        assert_eq!(q.pending_write_count(), 2);
+
+        let (cont, stop, refresh, writes) = q.wait_and_pop_batch();
+        assert!(cont);
+        assert!(!stop);
+        assert!(refresh);
+        assert_eq!(writes.len(), 2);
+        assert_eq!(writes[0].monitor_id, "MON_A");
+        assert_eq!(writes[0].target_brightness, 85);
+        assert_eq!(writes[0].seq, 4);
+        assert_eq!(writes[1].monitor_id, "MON_B");
+        assert_eq!(writes[1].target_brightness, 60);
+        assert_eq!(writes[1].seq, 5);
+
+        // Stop test with consumer thread
+        let q_consumer = Arc::clone(&q);
+        let consumer = thread::spawn(move || {
+            let (ok, s, _r, _w) = q_consumer.wait_and_pop_batch();
+            !ok && s
+        });
+        q.push_stop();
+        assert!(consumer.join().unwrap());
+
+        // Reset allows reuse after stop
+        q.reset();
+        q.push_refresh();
+        let (cont2, stop2, refresh2, _writes2) = q.wait_and_pop_batch();
+        assert!(cont2);
+        assert!(!stop2);
+        assert!(refresh2);
     }
 }
