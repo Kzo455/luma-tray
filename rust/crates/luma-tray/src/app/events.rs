@@ -23,12 +23,21 @@ pub const WM_APP_EVENT_WAKE: u32 = WM_APP + 51;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppEvent {
     TrayLeftClick,
-    TrayWheel { delta: i32 },
+    TrayWheel {
+        delta: i32,
+    },
     TrayHoverCheck,
-    MenuCommand { id: u32 },
-    SetMonitorBrightness { monitor_id: String, value: i32 },
+    MenuCommand {
+        id: u32,
+    },
+    SetMonitorBrightness {
+        monitor_id: String,
+        value: i32,
+    },
     SyncAllMonitors,
-    SetSyncMode { mode: SyncMode },
+    SetSyncMode {
+        mode: SyncMode,
+    },
     ToggleSyncMode,
     RefreshMonitors,
     ReloadConfig,
@@ -39,11 +48,19 @@ pub enum AppEvent {
         raw_wheel_delta: i32,
         generation: u32,
     },
-    MouseChordReplay { code: usize },
+    MouseChordReplay {
+        code: usize,
+    },
     MouseLatencyFlush,
     AudioEndpointChanged,
-    HidAction { delta: i32, is_absolute: bool, value: i32 },
-    InternalPowerBrightness { percent: i32 },
+    HidAction {
+        delta: i32,
+        is_absolute: bool,
+        value: i32,
+    },
+    InternalPowerBrightness {
+        percent: i32,
+    },
     PowerStateChanged,
     DisplayChanged,
     ThemeChanged,

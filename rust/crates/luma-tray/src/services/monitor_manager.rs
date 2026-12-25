@@ -7,16 +7,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
-use windows::Win32::Foundation::HWND;
 use luma_platform::com::{ComInitGuard, init_com_security_default};
+use windows::Win32::Foundation::HWND;
 
-use luma_platform::sync_engine::BrightnessWriteOp;
-use luma_platform::types::{clamp_brightness, BackendType, MonitorInfo};
 use luma_core::display::coalescing_queue::{BrightnessCommand, CoalescingQueue};
 use luma_platform::display::ddcci::DdcCiBackend;
-use luma_platform::display::topology::{DisplayTopology, post_monitors_updated};
 use luma_platform::display::hdr::HdrSdrBackend;
+use luma_platform::display::topology::{DisplayTopology, post_monitors_updated};
 use luma_platform::display::wmi::WmiBackend;
+use luma_platform::sync_engine::BrightnessWriteOp;
+use luma_platform::types::{BackendType, MonitorInfo, clamp_brightness};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PendingWriteState {
@@ -148,7 +148,8 @@ impl MonitorManager {
                     target_brightness: target,
                 },
             );
-            self.queue.push_brightness(op.monitor_id.clone(), target, seq);
+            self.queue
+                .push_brightness(op.monitor_id.clone(), target, seq);
         }
     }
 
@@ -274,7 +275,8 @@ fn perform_refresh(
         }
 
         for (i, entry) in wmi_list.iter().enumerate() {
-            if !wmi_claimed[i] && WmiBackend::matches_device_path(&entry.instance_name, &t.device_path)
+            if !wmi_claimed[i]
+                && WmiBackend::matches_device_path(&entry.instance_name, &t.device_path)
             {
                 wmi_claimed[i] = true;
                 info.is_internal = true;
@@ -408,14 +410,13 @@ mod tests {
     use luma_platform::types::WM_APP_MONITORS_UPDATED;
     use std::mem::size_of;
     use std::time::{Duration, Instant};
-    use windows::core::{w, PCWSTR};
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, PeekMessageW,
-        RegisterClassExW, TranslateMessage, UnregisterClassW, HWND_MESSAGE, MSG, PM_REMOVE,
-        WNDCLASSEXW,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, HWND_MESSAGE, MSG,
+        PM_REMOVE, PeekMessageW, RegisterClassExW, TranslateMessage, UnregisterClassW, WNDCLASSEXW,
     };
+    use windows::core::{PCWSTR, w};
 
     fn make_test_monitors(internal_pct: i32, ddc_pct: i32, hdr_pct: i32) -> Vec<MonitorInfo> {
         vec![

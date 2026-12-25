@@ -14,7 +14,10 @@ pub enum PlatformError {
     Core(#[from] luma_core::CoreError),
 
     #[error("registry error ({operation}): {detail}")]
-    Registry { operation: &'static str, detail: String },
+    Registry {
+        operation: &'static str,
+        detail: String,
+    },
 
     #[error("window error: {0}")]
     Window(String),

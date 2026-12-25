@@ -243,9 +243,14 @@ impl StartupManager {
         }
 
         // SAFETY: `RUN_SUBKEY_W` is a static `w!(...)` NUL-terminated UTF-16 literal.
-        let Ok(key) =
-            (unsafe { RegKey::open_pcwstr(HKEY_CURRENT_USER, RUN_SUBKEY_W, KEY_READ.0, RUN_SUBKEY_LABEL) })
-        else {
+        let Ok(key) = (unsafe {
+            RegKey::open_pcwstr(
+                HKEY_CURRENT_USER,
+                RUN_SUBKEY_W,
+                KEY_READ.0,
+                RUN_SUBKEY_LABEL,
+            )
+        }) else {
             return false;
         };
         let Ok((mut value, is_expand)) = key.get_string_with_type(value_name) else {

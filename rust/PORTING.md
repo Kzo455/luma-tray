@@ -138,3 +138,22 @@ Additional Rust-only tests:
    - FlyoutWindow: `WIDTH_DIP = 360.0`, `PADDING_DIP = 16.0`, `HEADER_HEIGHT_DIP = 52.0`, `ROW_HEIGHT_DIP = 72.0`.
    - OsdWindow: `WIDTH_DIP = 224.0`, `HEIGHT_DIP = 48.0`, `HIDE_DELAY_MS = 1500`.
    - TrayIcon: `HOVER_CHECK_INTERVAL_MS = 100`, `WHEEL_DELTA_PER_NOTCH = 120`, `DEFAULT_STEP_PER_NOTCH = 5`.
+
+
+## Refactor Results (`rust-refactor`)
+
+Refactored into a 3-crate Cargo workspace (edition 2024, resolver 3) — see [`ARCHITECTURE.md`](./ARCHITECTURE.md) for the crate graph and module ownership.
+
+- **Crates**: `luma-core` (`#![forbid(unsafe_code)]`, zero `windows` dep), `luma-platform` (shared Win32/COM foundation & OS adapters), `luma-tray` (`#![deny(unsafe_code)]` at root, `AppEvent` architecture, thin `main.rs`).
+- **Workspace Lints**: `unsafe_op_in_unsafe_fn = "deny"`, `clippy::all = "deny"`, `clippy::undocumented_unsafe_blocks = "deny"`, `missing_debug_implementations = "warn"`.
+- **Verification**:
+  - `cargo fmt --all --check`: OK
+  - `cargo clippy --workspace --all-targets -- -D warnings`: OK (0 errors, 0 warnings)
+  - `cargo test --workspace`: **62 passed, 0 failed, 0 ignored** (`luma-core`: 35, `luma-platform`: 15, `luma-tray`: 12) — up from 30 on `rust-port`
+  - `cargo build --release` (`lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = true`): **678,912 bytes (663.0 KB)** vs 975,872 bytes on `rust-port` (-30.4%) and 731,648 bytes C++ (-7.2%)
+  - Smoke launch: exited cleanly with code `0`
+- **All 3 known non-blocking gaps resolved**:
+  1. `hid_device.rs` now uses `ConfigManager::get_inspector_log_path()`.
+  2. `monitor_manager.rs` uses shared `luma_platform::com::ComInitGuard` (0 `unsafe` in production code).
+  3. Stale `todo!()` comment removed in `mouse_hook/tests.rs`.
+- **Branch isolation**: `rust-port` untouched at `2bec99e`; zero changes to original C++ files vs `master`.

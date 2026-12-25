@@ -31,9 +31,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetCursorPos, GetWindowRect,
     HWND_TOPMOST, IsWindowVisible, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SetForegroundWindow,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED,
-    WM_CLOSE, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    WM_CLOSE, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -743,8 +742,9 @@ impl WindowHandler for FlyoutState {
                 if self.dragging_slider_idx >= 0
                     && (self.dragging_slider_idx as usize) < self.controllable_monitors.len()
                 {
-                    let mon_id =
-                        self.controllable_monitors[self.dragging_slider_idx as usize].id.clone();
+                    let mon_id = self.controllable_monitors[self.dragging_slider_idx as usize]
+                        .id
+                        .clone();
                     let val = layout::brightness_from_slider_x(dip_x);
                     self.invoke_set_monitor_brightness(&mon_id, val);
                     // SAFETY: Valid window handle.
@@ -756,9 +756,10 @@ impl WindowHandler for FlyoutState {
 
                 let new_hover_btn =
                     layout::hit_test_button(dip_x, dip_y, self.controllable_monitors.is_empty());
-                let new_hover_slider = layout::hit_test_slider(&self.slider_hit_rects, dip_x, dip_y)
-                    .map(|i| i as i32)
-                    .unwrap_or(-1);
+                let new_hover_slider =
+                    layout::hit_test_slider(&self.slider_hit_rects, dip_x, dip_y)
+                        .map(|i| i as i32)
+                        .unwrap_or(-1);
                 if new_hover_btn != self.hovered_button
                     || new_hover_slider != self.hovered_slider_idx
                 {
@@ -821,9 +822,13 @@ impl WindowHandler for FlyoutState {
                 }
                 let dip_x = px_to_dip(pt.x as f32, dpi);
                 let dip_y = px_to_dip(pt.y as f32, dpi);
-                let idx = layout::hit_test_slider(&self.slider_hit_rects, dip_x, dip_y).or_else(
-                    || layout::hit_test_slider_row_fallback(dip_y, self.controllable_monitors.len()),
-                );
+                let idx =
+                    layout::hit_test_slider(&self.slider_hit_rects, dip_x, dip_y).or_else(|| {
+                        layout::hit_test_slider_row_fallback(
+                            dip_y,
+                            self.controllable_monitors.len(),
+                        )
+                    });
                 if let Some(idx) = idx {
                     if idx as i32 != self.last_wheel_slider_idx {
                         self.wheel_accumulator.reset();

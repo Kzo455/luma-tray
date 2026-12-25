@@ -14,13 +14,7 @@ use crate::wide::to_wide_null;
 
 /// Trait implemented by Rust window controllers receiving Win32 messages via `wndproc_trampoline`.
 pub trait WindowHandler {
-    fn handle_message(
-        &mut self,
-        hwnd: HWND,
-        msg: u32,
-        wparam: WPARAM,
-        lparam: LPARAM,
-    ) -> LRESULT;
+    fn handle_message(&mut self, hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT;
 }
 
 /// Register a Win32 window class, treating `ERROR_CLASS_ALREADY_EXISTS` as success.
@@ -50,6 +44,7 @@ pub fn register_window_class(
     // SAFETY: `class_name_w` lives for the duration of `RegisterClassExW`.
     let atom = unsafe { RegisterClassExW(&wc) };
     if atom == 0 {
+        // SAFETY: `GetLastError` is always safe to call immediately after a failing Win32 call.
         let err = unsafe { GetLastError() };
         if err != ERROR_CLASS_ALREADY_EXISTS {
             return Err(PlatformError::Window(format!(
@@ -72,13 +67,15 @@ pub unsafe extern "system" fn wndproc_trampoline<T: WindowHandler>(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    // SAFETY: Guaranteed by caller contract of `CreateWindowExW` with `lpCreateParams`.
     let ptr: *mut T = if msg == WM_NCCREATE {
+        // SAFETY: Windows guarantees `lparam` points to a valid `CREATESTRUCTW` during `WM_NCCREATE`.
         let cs = unsafe { &*(lparam.0 as *const CREATESTRUCTW) };
         let p = cs.lpCreateParams as *mut T;
+        // SAFETY: `hwnd` is valid during `WM_NCCREATE` and `p` matches the caller contract.
         unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, p as isize) };
         p
     } else {
+        // SAFETY: Retrieves the pointer previously stored in `GWLP_USERDATA` for this window.
         unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut T }
     };
 
@@ -86,5 +83,6 @@ pub unsafe extern "system" fn wndproc_trampoline<T: WindowHandler>(
         // SAFETY: Pointer stored on `WM_NCCREATE` and valid for window lifetime.
         return unsafe { (*ptr).handle_message(hwnd, msg, wparam, lparam) };
     }
+    // SAFETY: Standard fallback message handler for valid Win32 window messages.
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
 }

@@ -89,9 +89,7 @@ pub fn normalize_pnp_segment(raw: &str, strip_wmi_instance_suffix: bool) -> Stri
     while s.ends_with('\\') {
         s.pop();
     }
-    if strip_wmi_instance_suffix
-        && let Some(under_pos) = s.rfind('_')
-    {
+    if strip_wmi_instance_suffix && let Some(under_pos) = s.rfind('_') {
         let suffix = &s[under_pos + 1..];
         if !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit()) {
             s.truncate(under_pos);
@@ -283,7 +281,8 @@ pub fn match_physical_monitors(
             for t in targets {
                 if t.gdi_device_name == phys.gdi_name {
                     if found_count == phys.index_on_hmonitor {
-                        if !t.device_key.is_empty() && !claimed_device_keys.contains(&t.device_key) {
+                        if !t.device_key.is_empty() && !claimed_device_keys.contains(&t.device_key)
+                        {
                             claimed_device_keys.insert(t.device_key.clone());
                             results[idx] = Some(MatchedMonitorBinding {
                                 device_key: t.device_key.clone(),
@@ -399,8 +398,12 @@ mod tests {
         assert!(is_transient_ddc_error(ERR_GRAPHICS_DDCCI_INVALID_CHECKSUM));
         assert!(!is_transient_ddc_error(0xC026_2580)); // I2C not supported
         assert!(!is_transient_ddc_error(0xC026_2584)); // VCP unsupported
-        assert!(is_invalid_handle_ddc_error(ERR_GRAPHICS_INVALID_PHYSICAL_HANDLE));
-        assert!(is_invalid_handle_ddc_error(ERR_GRAPHICS_MONITOR_NO_LONGER_EXISTS));
+        assert!(is_invalid_handle_ddc_error(
+            ERR_GRAPHICS_INVALID_PHYSICAL_HANDLE
+        ));
+        assert!(is_invalid_handle_ddc_error(
+            ERR_GRAPHICS_MONITOR_NO_LONGER_EXISTS
+        ));
         assert!(!is_invalid_handle_ddc_error(ERR_GRAPHICS_I2C_TRANSMIT));
     }
 
@@ -462,9 +465,15 @@ mod tests {
             },
         ];
         let matched = match_physical_monitors(&phys, &targets, &devs);
-        assert_eq!(matched[0].as_ref().unwrap().device_key, r"\\?\display#del41d9#2");
+        assert_eq!(
+            matched[0].as_ref().unwrap().device_key,
+            r"\\?\display#del41d9#2"
+        );
         assert_eq!(matched[0].as_ref().unwrap().match_method, "description");
-        assert_eq!(matched[1].as_ref().unwrap().device_key, r"\\?\display#gsm5b00#1");
+        assert_eq!(
+            matched[1].as_ref().unwrap().device_key,
+            r"\\?\display#gsm5b00#1"
+        );
         assert_eq!(matched[1].as_ref().unwrap().match_method, "description");
 
         // Tier 2: duplicate descriptions fall back to EnumDisplayDevices order
@@ -505,9 +514,15 @@ mod tests {
             },
         ];
         let matched2 = match_physical_monitors(&dup_phys, &dup_targets, &dup_devs);
-        assert_eq!(matched2[0].as_ref().unwrap().device_key, r"\\?\display#boe08b4#int");
+        assert_eq!(
+            matched2[0].as_ref().unwrap().device_key,
+            r"\\?\display#boe08b4#int"
+        );
         assert_eq!(matched2[0].as_ref().unwrap().match_method, "display_device");
-        assert_eq!(matched2[1].as_ref().unwrap().device_key, r"\\?\display#del1234#ext");
+        assert_eq!(
+            matched2[1].as_ref().unwrap().device_key,
+            r"\\?\display#del1234#ext"
+        );
         assert_eq!(matched2[1].as_ref().unwrap().match_method, "display_device");
 
         // Tier 3: qdc_index fallback when EnumDisplayDevices has no entry
@@ -523,7 +538,10 @@ mod tests {
             device_key: r"\\?\display#aus27a1#1".into(),
         }];
         let matched3 = match_physical_monitors(&t3_phys, &t3_targets, &[]);
-        assert_eq!(matched3[0].as_ref().unwrap().device_key, r"\\?\display#aus27a1#1");
+        assert_eq!(
+            matched3[0].as_ref().unwrap().device_key,
+            r"\\?\display#aus27a1#1"
+        );
         assert_eq!(matched3[0].as_ref().unwrap().match_method, "qdc_index");
     }
 

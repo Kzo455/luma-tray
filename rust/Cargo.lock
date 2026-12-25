@@ -83,7 +83,6 @@ name = "luma-core"
 version = "1.0.0"
 dependencies = [
  "bitflags",
- "log",
  "thiserror",
 ]
 

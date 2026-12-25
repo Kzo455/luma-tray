@@ -2,8 +2,8 @@
 
 use windows::Win32::Foundation::D2DERR_RECREATE_TARGET;
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED,
-    D2D1_FIGURE_END_OPEN, D2D_SIZE_F,
+    D2D_SIZE_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED,
+    D2D1_FIGURE_END_OPEN,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL, D2D1_ELLIPSE, D2D1_SWEEP_DIRECTION_CLOCKWISE,
@@ -169,20 +169,8 @@ impl OsdState {
         if self.muted {
             // SAFETY: Valid render target and brush between BeginDraw and EndDraw.
             unsafe {
-                rt.DrawLine(
-                    pt_f(25.5, cy - 2.5),
-                    pt_f(30.5, cy + 2.5),
-                    brush,
-                    1.6,
-                    None,
-                );
-                rt.DrawLine(
-                    pt_f(30.5, cy - 2.5),
-                    pt_f(25.5, cy + 2.5),
-                    brush,
-                    1.6,
-                    None,
-                );
+                rt.DrawLine(pt_f(25.5, cy - 2.5), pt_f(30.5, cy + 2.5), brush, 1.6, None);
+                rt.DrawLine(pt_f(30.5, cy - 2.5), pt_f(25.5, cy + 2.5), brush, 1.6, None);
             }
         } else if self.value > 0 {
             self.draw_wave_arc(rt, brush, cy, 3.2, std::f32::consts::FRAC_PI_4);

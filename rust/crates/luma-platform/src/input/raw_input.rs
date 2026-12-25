@@ -6,22 +6,20 @@ use std::ffi::c_void;
 use std::mem::size_of;
 
 use windows::Win32::Devices::HumanInterfaceDevice::{
+    HIDP_BUTTON_CAPS, HIDP_CAPS, HIDP_STATUS_NULL, HIDP_STATUS_SUCCESS, HIDP_VALUE_CAPS,
     HidP_GetButtonCaps, HidP_GetCaps, HidP_GetScaledUsageValue, HidP_GetUsageValue,
-    HidP_GetUsagesEx, HidP_GetValueCaps, HidP_Input, HidP_MaxUsageListLength, HIDP_BUTTON_CAPS,
-    HIDP_CAPS, HIDP_STATUS_NULL, HIDP_STATUS_SUCCESS, HIDP_VALUE_CAPS, PHIDP_PREPARSED_DATA,
+    HidP_GetUsagesEx, HidP_GetValueCaps, HidP_Input, HidP_MaxUsageListLength, PHIDP_PREPARSED_DATA,
     USAGE_AND_PAGE,
 };
-use windows::Win32::Foundation::{
-    GetLastError, ERROR_INSUFFICIENT_BUFFER, HANDLE, HWND, LPARAM,
-};
+use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, GetLastError, HANDLE, HWND, LPARAM};
 use windows::Win32::UI::Input::{
-    GetRawInputData, GetRawInputDeviceInfoW, GetRawInputDeviceList, RegisterRawInputDevices,
-    HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTDEVICELIST, RAWINPUTHEADER, RIDEV_DEVNOTIFY,
-    RIDEV_INPUTSINK, RIDEV_PAGEONLY, RIDEV_REMOVE, RIDI_DEVICEINFO, RIDI_DEVICENAME,
-    RIDI_PREPARSEDDATA, RID_DEVICE_INFO, RID_INPUT, RIM_TYPEHID,
+    GetRawInputData, GetRawInputDeviceInfoW, GetRawInputDeviceList, HRAWINPUT, RAWINPUT,
+    RAWINPUTDEVICE, RAWINPUTDEVICELIST, RAWINPUTHEADER, RID_DEVICE_INFO, RID_INPUT,
+    RIDEV_DEVNOTIFY, RIDEV_INPUTSINK, RIDEV_PAGEONLY, RIDEV_REMOVE, RIDI_DEVICEINFO,
+    RIDI_DEVICENAME, RIDI_PREPARSEDDATA, RIM_TYPEHID, RegisterRawInputDevices,
 };
 
-use luma_core::input::hid::{decode_raw_usage_value, HidUsageEvent};
+use luma_core::input::hid::{HidUsageEvent, decode_raw_usage_value};
 use luma_core::types::{HidBinding, HidValueMode};
 
 #[derive(Debug, Clone, Copy)]
@@ -47,8 +45,7 @@ pub(crate) struct CachedDeviceInfo {
 #[repr(C, align(8))]
 pub(crate) struct AlignedStackBuf([u8; 128]);
 
-const _: () =
-    assert!(std::mem::align_of::<RAWINPUT>() <= std::mem::align_of::<AlignedStackBuf>());
+const _: () = assert!(std::mem::align_of::<RAWINPUT>() <= std::mem::align_of::<AlignedStackBuf>());
 
 impl Default for AlignedStackBuf {
     fn default() -> Self {
@@ -269,7 +266,10 @@ pub(crate) fn register_hid_devices(
     for (rid, reg) in rids.iter().zip(pending_regs.iter()) {
         // SAFETY: `std::slice::from_ref(rid)` is a valid 1-element slice with matching element size.
         let ok = unsafe {
-            RegisterRawInputDevices(std::slice::from_ref(rid), size_of::<RAWINPUTDEVICE>() as u32)
+            RegisterRawInputDevices(
+                std::slice::from_ref(rid),
+                size_of::<RAWINPUTDEVICE>() as u32,
+            )
         };
         if ok.is_ok() {
             registered.push(*reg);
@@ -287,7 +287,11 @@ fn collect_connected_hid_pages(
     let mut num_devices: u32 = 0;
     // SAFETY: Passing None queries the number of raw input devices without writing a list buffer.
     let list_res = unsafe {
-        GetRawInputDeviceList(None, &mut num_devices, size_of::<RAWINPUTDEVICELIST>() as u32)
+        GetRawInputDeviceList(
+            None,
+            &mut num_devices,
+            size_of::<RAWINPUTDEVICELIST>() as u32,
+        )
     };
     if list_res != 0 || num_devices == 0 {
         return;

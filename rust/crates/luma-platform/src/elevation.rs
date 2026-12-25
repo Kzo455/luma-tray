@@ -13,8 +13,8 @@ use windows::Win32::Security::Authorization::{
 };
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, IsValidSid,
-    PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_MANDATORY_LABEL,
-    TOKEN_QUERY, TokenElevation, TokenIntegrityLevel,
+    PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+    TokenElevation, TokenIntegrityLevel,
 };
 use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows::Win32::System::SystemServices::SECURITY_MANDATORY_HIGH_RID;
@@ -276,7 +276,8 @@ pub fn allow_tray_messages_across_uipi(hwnd: HWND, taskbar_created_msg: u32) -> 
     }
     let mut ok = true;
     // SAFETY: `hwnd` is verified valid by `IsWindow`.
-    ok = unsafe { ChangeWindowMessageFilterEx(hwnd, WM_APP_TRAY, MSGFLT_ALLOW, None).is_ok() } && ok;
+    ok =
+        unsafe { ChangeWindowMessageFilterEx(hwnd, WM_APP_TRAY, MSGFLT_ALLOW, None).is_ok() } && ok;
     // SAFETY: `hwnd` is verified valid by `IsWindow`.
     ok = unsafe {
         ChangeWindowMessageFilterEx(hwnd, WM_APP_SHOW_FLYOUT, MSGFLT_ALLOW, None).is_ok()
@@ -332,13 +333,8 @@ pub fn create_single_instance_mutex(mutex_name: &str) -> (HANDLE, bool, bool) {
     let sddl = w!("D:(A;;GA;;;AU)(A;;GA;;;BA)S:(ML;;NW;;;ME)");
     // SAFETY: `sddl` is a static NUL-terminated UTF-16 literal; on success `p_sd` is owned and freed by `_sd_guard`.
     if unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            sddl,
-            SDDL_REVISION_1,
-            &mut p_sd,
-            None,
-        )
-        .is_ok()
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &mut p_sd, None)
+            .is_ok()
     } {
         sa.nLength = size_of::<SECURITY_ATTRIBUTES>() as u32;
         sa.lpSecurityDescriptor = p_sd.0;

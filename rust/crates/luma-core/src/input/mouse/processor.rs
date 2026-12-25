@@ -2,7 +2,7 @@
 
 use super::bindings::{button_from_slot_index, is_valid_binding, modifier_specificity};
 use crate::types::{
-    Clock, MouseButtonTrigger, MouseChordTarget, MouseShortcutBinding, MOUSE_MOD_NONE,
+    Clock, MOUSE_MOD_NONE, MouseButtonTrigger, MouseChordTarget, MouseShortcutBinding,
 };
 
 #[repr(u8)]
@@ -89,7 +89,10 @@ impl MouseChordProcessor {
     }
 
     pub const fn is_deferrable_button(btn: MouseButtonTrigger) -> bool {
-        matches!(btn, MouseButtonTrigger::XButton1 | MouseButtonTrigger::XButton2)
+        matches!(
+            btn,
+            MouseButtonTrigger::XButton1 | MouseButtonTrigger::XButton2
+        )
     }
 
     #[inline]
@@ -229,10 +232,7 @@ impl MouseChordProcessor {
         best
     }
 
-    fn find_modifier_only_binding_for_wheel(
-        &self,
-        modifiers: u8,
-    ) -> Option<&MouseShortcutBinding> {
+    fn find_modifier_only_binding_for_wheel(&self, modifiers: u8) -> Option<&MouseShortcutBinding> {
         if modifiers == MOUSE_MOD_NONE {
             return None;
         }
@@ -381,7 +381,8 @@ impl MouseChordProcessor {
                 input.wheel_delta
             };
             let step_override = mod_matched.step_override;
-            if self.last_mod_wheel_generation == 0 || self.last_mod_wheel_modifiers != input.modifiers
+            if self.last_mod_wheel_generation == 0
+                || self.last_mod_wheel_modifiers != input.modifiers
             {
                 self.last_mod_wheel_modifiers = input.modifiers;
                 self.generation_counter = self.generation_counter.wrapping_add(1);

@@ -4,23 +4,22 @@
 use std::fmt;
 use std::ptr;
 
-use windows::core::GUID;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Power::{
-    RegisterPowerSettingNotification, UnregisterPowerSettingNotification, HPOWERNOTIFY,
-    POWERBROADCAST_SETTING,
+    HPOWERNOTIFY, POWERBROADCAST_SETTING, RegisterPowerSettingNotification,
+    UnregisterPowerSettingNotification,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DEVICE_NOTIFY_WINDOW_HANDLE, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND,
     PBT_POWERSETTINGCHANGE,
 };
+use windows::core::GUID;
 
 use crate::types::clamp_brightness;
 
 /// GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS: {8FFEE2C6-2D01-46BE-ADB9-398ADDC5B4FF}
-const GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS: GUID = GUID::from_u128(
-    0x8ffee2c6_2d01_46be_adb9_398addc5b4ff,
-);
+const GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS: GUID =
+    GUID::from_u128(0x8ffee2c6_2d01_46be_adb9_398addc5b4ff);
 
 pub type BrightnessCallback = Box<dyn FnMut(i32)>;
 pub type WakeCallback = Box<dyn FnMut()>;
@@ -157,7 +156,9 @@ mod tests {
         ));
         assert_eq!(last_brightness.get(), 100);
 
-        assert!(listener.handle_power_broadcast(WPARAM(PBT_APMRESUMEAUTOMATIC as usize), LPARAM(0)));
+        assert!(
+            listener.handle_power_broadcast(WPARAM(PBT_APMRESUMEAUTOMATIC as usize), LPARAM(0))
+        );
         assert!(listener.handle_power_broadcast(WPARAM(PBT_APMRESUMESUSPEND as usize), LPARAM(0)));
         assert_eq!(wake_count.get(), 2);
 

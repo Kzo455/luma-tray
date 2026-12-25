@@ -17,13 +17,13 @@ use luma_platform::startup::StartupManager;
 use luma_platform::timer::set_timer;
 use luma_platform::types::{MouseChordTarget, SyncMode};
 use luma_platform::wide::to_wide_null;
-use windows::core::PCWSTR;
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     IDYES, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_YESNO, MessageBoxW, PostQuitMessage,
     SW_SHOWNORMAL,
 };
+use windows::core::PCWSTR;
 
 use super::controller::{AppController, REFRESH_DEBOUNCE_TIMER_ID};
 use super::menu::{MenuAction, classify_menu_command};
@@ -248,7 +248,8 @@ impl AppController {
     }
 
     pub(crate) fn reload_config_and_refresh(&mut self) {
-        if let Some(loaded) = ConfigManager::load_from_file(&ConfigManager::get_default_config_path())
+        if let Some(loaded) =
+            ConfigManager::load_from_file(&ConfigManager::get_default_config_path())
         {
             self.config = loaded;
             if let Some(engine) = self.sync_engine.as_mut() {

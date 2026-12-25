@@ -49,4 +49,5 @@ impl Default for MonitorInfo {
 
 // SAFETY: HMONITOR is an opaque Win32 handle safe to send between threads when used as an identifier.
 unsafe impl Send for MonitorInfo {}
+// SAFETY: HMONITOR is an opaque Win32 handle safe to share across threads when used as an identifier.
 unsafe impl Sync for MonitorInfo {}

@@ -25,13 +25,14 @@ pub unsafe fn from_pcwstr_bounded(ptr: PCWSTR, max_len: usize) -> String {
     }
     let mut p = ptr.0;
     let mut units = Vec::new();
-    // SAFETY: Caller guarantees `ptr` is valid up to NUL or `max_len`.
     while units.len() < max_len {
+        // SAFETY: Caller guarantees `ptr` is valid up to NUL or `max_len`.
         let ch = unsafe { *p };
         if ch == 0 {
             break;
         }
         units.push(ch);
+        // SAFETY: Previous element was non-NUL and within `max_len`, so advancing by 1 stays in bounds.
         p = unsafe { p.add(1) };
     }
     String::from_utf16_lossy(&units)

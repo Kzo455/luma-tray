@@ -9,13 +9,13 @@ use luma_platform::types::{
     MouseButtonMode, MouseButtonTrigger, MouseChordTarget, MouseShortcutBinding, SyncMode,
 };
 use luma_platform::wide::to_wide_null;
-use windows::core::PCWSTR;
 use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, HMENU, IsWindow, MENU_ITEM_FLAGS, MF_CHECKED,
     MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, PostMessageW, SetForegroundWindow,
     TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTALIGN, TrackPopupMenuEx, WM_NULL,
 };
+use windows::core::PCWSTR;
 
 use super::{TrayIcon, menu_id};
 
@@ -23,12 +23,7 @@ fn append_str(menu: HMENU, flags: u32, id: usize, label: &str) {
     let label_w = to_wide_null(label);
     // SAFETY: `menu` is a valid `HMENU` and `label_w` is null-terminated UTF-16 for the call.
     unsafe {
-        let _ = AppendMenuW(
-            menu,
-            MENU_ITEM_FLAGS(flags),
-            id,
-            PCWSTR(label_w.as_ptr()),
-        );
+        let _ = AppendMenuW(menu, MENU_ITEM_FLAGS(flags), id, PCWSTR(label_w.as_ptr()));
     }
 }
 
@@ -49,14 +44,19 @@ fn build_trigger_submenu(
     // SAFETY: `CreatePopupMenu` has no preconditions.
     let sub = unsafe { CreatePopupMenu() }.ok()?;
     let has_binding = binding.is_some();
-    let active_btn = binding.map(|b| b.button).unwrap_or(MouseButtonTrigger::None);
+    let active_btn = binding
+        .map(|b| b.button)
+        .unwrap_or(MouseButtonTrigger::None);
     let active_mods = binding.map(|b| b.modifiers).unwrap_or(MOUSE_MOD_NONE);
 
-    let chk = |cond: bool| -> u32 {
-        if cond { MF_CHECKED.0 } else { 0 }
-    };
+    let chk = |cond: bool| -> u32 { if cond { MF_CHECKED.0 } else { 0 } };
 
-    append_str(sub, MF_STRING.0 | chk(!has_binding), id_none as usize, "Disabled");
+    append_str(
+        sub,
+        MF_STRING.0 | chk(!has_binding),
+        id_none as usize,
+        "Disabled",
+    );
     append_str(sub, MF_SEPARATOR.0, 0, "");
     append_str(
         sub,
@@ -182,12 +182,8 @@ impl TrayIcon {
         self.in_context_menu = true;
         self.stop_hover_tracking();
 
-        let chk = |cond: bool| -> u32 {
-            if cond { MF_CHECKED.0 } else { 0 }
-        };
-        let gray = |cond: bool| -> u32 {
-            if cond { MF_GRAYED.0 } else { 0 }
-        };
+        let chk = |cond: bool| -> u32 { if cond { MF_CHECKED.0 } else { 0 } };
+        let gray = |cond: bool| -> u32 { if cond { MF_GRAYED.0 } else { 0 } };
 
         // SAFETY: `CreatePopupMenu` has no preconditions.
         if let Ok(sync_sub) = unsafe { CreatePopupMenu() } {

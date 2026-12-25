@@ -2,8 +2,8 @@
 //! and display formatting.
 
 use crate::types::{
-    AppConfig, MouseButtonMode, MouseButtonTrigger, MouseChordTarget, MouseShortcutBinding,
-    MOUSE_MOD_ALT, MOUSE_MOD_CTRL, MOUSE_MOD_NONE, MOUSE_MOD_SHIFT, MOUSE_MOD_WIN,
+    AppConfig, MOUSE_MOD_ALT, MOUSE_MOD_CTRL, MOUSE_MOD_NONE, MOUSE_MOD_SHIFT, MOUSE_MOD_WIN,
+    MouseButtonMode, MouseButtonTrigger, MouseChordTarget, MouseShortcutBinding,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -330,7 +330,8 @@ pub fn set_target_step(config: &mut AppConfig, target: MouseChordTarget, step: i
         return;
     }
 
-    if let Some(primary_idx) = find_primary_binding_index_for_target(&config.mouse_shortcuts, target)
+    if let Some(primary_idx) =
+        find_primary_binding_index_for_target(&config.mouse_shortcuts, target)
     {
         config.mouse_shortcuts[primary_idx].step_override = 0;
     }

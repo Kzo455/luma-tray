@@ -448,7 +448,10 @@ mod tests {
 
         // button_mode roundtrip + aliases + invalid fallback
         let pt_mode = parse_ini("[MouseShortcuts]\nbutton_mode=passthrough\n");
-        assert_eq!(pt_mode.mouse_button_mode, MouseButtonMode::AlwaysPassThrough);
+        assert_eq!(
+            pt_mode.mouse_button_mode,
+            MouseButtonMode::AlwaysPassThrough
+        );
         let pt_reparsed = parse_ini(&serialize_ini(&pt_mode));
         assert_eq!(
             pt_reparsed.mouse_button_mode,
@@ -489,17 +492,25 @@ mod tests {
         assert_eq!(leading_zero.mouse_shortcuts[0].step_override, 8);
 
         // Legacy xbutton1_brightness / xbutton2_volume keys remain backward-compatible
-        let legacy =
-            parse_ini("[MouseShortcuts]\nxbutton1_brightness=false\nxbutton2_volume=1\n");
+        let legacy = parse_ini("[MouseShortcuts]\nxbutton1_brightness=false\nxbutton2_volume=1\n");
         assert_eq!(legacy.mouse_shortcuts.len(), 1);
-        assert_eq!(legacy.mouse_shortcuts[0].button, MouseButtonTrigger::XButton2);
+        assert_eq!(
+            legacy.mouse_shortcuts[0].button,
+            MouseButtonTrigger::XButton2
+        );
         assert_eq!(legacy.mouse_shortcuts[0].target, MouseChordTarget::Volume);
     }
 
     #[test]
     fn enum_display_and_from_str_roundtrip() {
-        assert_eq!(SyncMode::from_str(&SyncMode::Absolute.to_string()).unwrap(), SyncMode::Absolute);
-        assert_eq!(SyncMode::from_str(&SyncMode::Relative.to_string()).unwrap(), SyncMode::Relative);
+        assert_eq!(
+            SyncMode::from_str(&SyncMode::Absolute.to_string()).unwrap(),
+            SyncMode::Absolute
+        );
+        assert_eq!(
+            SyncMode::from_str(&SyncMode::Relative.to_string()).unwrap(),
+            SyncMode::Relative
+        );
         assert!(SyncMode::from_str("bogus").is_err());
 
         assert_eq!(

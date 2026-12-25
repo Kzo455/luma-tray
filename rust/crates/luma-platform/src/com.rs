@@ -99,11 +99,23 @@ impl VariantGuard {
         }
     }
 
-    pub fn as_ref(&self) -> &VARIANT {
+    pub fn as_variant(&self) -> &VARIANT {
         &self.var
     }
 
-    pub fn as_mut(&mut self) -> &mut VARIANT {
+    pub fn as_variant_mut(&mut self) -> &mut VARIANT {
+        &mut self.var
+    }
+}
+
+impl AsRef<VARIANT> for VariantGuard {
+    fn as_ref(&self) -> &VARIANT {
+        &self.var
+    }
+}
+
+impl AsMut<VARIANT> for VariantGuard {
+    fn as_mut(&mut self) -> &mut VARIANT {
         &mut self.var
     }
 }

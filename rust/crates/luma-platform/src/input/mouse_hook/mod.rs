@@ -9,33 +9,33 @@ use std::fmt;
 use std::ptr;
 use std::sync::atomic::{AtomicPtr, Ordering};
 
-use windows::core::PWSTR;
 use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::SystemInformation::{GetTickCount, GetTickCount64};
 use windows::Win32::System::Threading::{
-    GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW,
 };
-use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::Shell::{
-    SHQueryUserNotificationState, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+    QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GetForegroundWindow, GetWindowThreadProcessId, IsWindow, KillTimer,
-    PostMessageW, SetTimer, SetWindowsHookExW, UnhookWindowsHookEx, EVENT_SYSTEM_FOREGROUND,
-    HC_ACTION, HHOOK, LLMHF_INJECTED, MSLLHOOKSTRUCT, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT,
-    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
-    WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1, XBUTTON2,
+    CallNextHookEx, EVENT_SYSTEM_FOREGROUND, GetForegroundWindow, GetWindowThreadProcessId,
+    HC_ACTION, HHOOK, IsWindow, KillTimer, LLMHF_INJECTED, MSLLHOOKSTRUCT, PostMessageW, SetTimer,
+    SetWindowsHookExW, UnhookWindowsHookEx, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT, WM_MBUTTONDOWN,
+    WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_XBUTTONDOWN,
+    WM_XBUTTONUP, XBUTTON1, XBUTTON2,
 };
+use windows::core::PWSTR;
 
 use crate::types::{
-    AppConfig, MouseButtonMode, MouseButtonTrigger, MouseChordTarget, MOUSE_MOD_ALT,
-    MOUSE_MOD_CTRL, MOUSE_MOD_NONE, MOUSE_MOD_SHIFT, MOUSE_MOD_WIN, WM_APP_MOUSE_CHORD_REPLAY,
+    AppConfig, MOUSE_MOD_ALT, MOUSE_MOD_CTRL, MOUSE_MOD_NONE, MOUSE_MOD_SHIFT, MOUSE_MOD_WIN,
+    MouseButtonMode, MouseButtonTrigger, MouseChordTarget, WM_APP_MOUSE_CHORD_REPLAY,
     WM_APP_MOUSE_CHORD_WHEEL, WM_APP_MOUSE_LATENCY_FLUSH,
 };
 
@@ -239,7 +239,12 @@ impl GlobalMouseHook {
             self.mouse_hook = HHOOK::default();
         }
         let self_ptr: *mut GlobalMouseHook = self;
-        let _ = S_INSTANCE.compare_exchange(self_ptr, ptr::null_mut(), Ordering::SeqCst, Ordering::SeqCst);
+        let _ = S_INSTANCE.compare_exchange(
+            self_ptr,
+            ptr::null_mut(),
+            Ordering::SeqCst,
+            Ordering::SeqCst,
+        );
         self.host_hwnd = HWND::default();
         self.on_tray_mouse_event = None;
         self.button_mode = MouseButtonMode::Auto;
@@ -369,7 +374,12 @@ impl GlobalMouseHook {
                 };
                 self.mouse_hook = hook;
                 if self.mouse_hook.is_invalid() {
-                    let _ = S_INSTANCE.compare_exchange(self_ptr, ptr::null_mut(), Ordering::SeqCst, Ordering::SeqCst);
+                    let _ = S_INSTANCE.compare_exchange(
+                        self_ptr,
+                        ptr::null_mut(),
+                        Ordering::SeqCst,
+                        Ordering::SeqCst,
+                    );
                 }
             }
         } else {
@@ -382,7 +392,12 @@ impl GlobalMouseHook {
                 }
                 self.mouse_hook = HHOOK::default();
             }
-            let _ = S_INSTANCE.compare_exchange(self_ptr, ptr::null_mut(), Ordering::SeqCst, Ordering::SeqCst);
+            let _ = S_INSTANCE.compare_exchange(
+                self_ptr,
+                ptr::null_mut(),
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            );
         }
     }
 
@@ -435,7 +450,12 @@ impl GlobalMouseHook {
         if need_timer && !self.watchdog_timer_active {
             // SAFETY: `self.host_hwnd` was validated with `IsWindow`.
             let id = unsafe {
-                SetTimer(Some(self.host_hwnd), Self::WATCHDOG_TIMER_ID, Self::WATCHDOG_INTERVAL_MS, None)
+                SetTimer(
+                    Some(self.host_hwnd),
+                    Self::WATCHDOG_TIMER_ID,
+                    Self::WATCHDOG_INTERVAL_MS,
+                    None,
+                )
             };
             if id != 0 {
                 self.watchdog_timer_active = true;
@@ -472,8 +492,10 @@ impl GlobalMouseHook {
                 }
                 // SAFETY: `GetCurrentProcessId` takes no arguments and always succeeds.
                 if pid != 0 && pid != unsafe { GetCurrentProcessId() } {
-                    // SAFETY: Opening a process with `PROCESS_QUERY_LIMITED_INFORMATION` is read-only.
-                    if let Ok(h_proc) = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+                    let h_proc =
+                        // SAFETY: Opening a process with `PROCESS_QUERY_LIMITED_INFORMATION` is read-only.
+                        unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) };
+                    if let Ok(h_proc) = h_proc {
                         let mut path_buf = [0u16; 1024];
                         let mut len = path_buf.len() as u32;
                         // SAFETY: `h_proc` is a valid handle and `path_buf` has capacity `len`.
@@ -487,7 +509,8 @@ impl GlobalMouseHook {
                         };
                         if ok.is_ok() && len > 0 {
                             for ch in char::decode_utf16(path_buf[..len as usize].iter().copied()) {
-                                self.fg_path_buf.push(ch.unwrap_or(char::REPLACEMENT_CHARACTER));
+                                self.fg_path_buf
+                                    .push(ch.unwrap_or(char::REPLACEMENT_CHARACTER));
                             }
                         }
                         // SAFETY: `h_proc` was returned by `OpenProcess` and is closed exactly once.
@@ -513,7 +536,8 @@ impl GlobalMouseHook {
             fullscreen_game,
         );
         self.processor.set_bypassed(decision.bypassed);
-        self.processor.set_deferred_tap_enabled(decision.deferred_tap);
+        self.processor
+            .set_deferred_tap_enabled(decision.deferred_tap);
     }
 
     unsafe extern "system" fn low_level_mouse_proc(
@@ -561,7 +585,11 @@ impl GlobalMouseHook {
         }
 
         let (btn, is_button_event, is_down) = if msg == WM_XBUTTONDOWN || msg == WM_XBUTTONUP {
-            (map_x_button(hiword(ms.mouseData)), true, msg == WM_XBUTTONDOWN)
+            (
+                map_x_button(hiword(ms.mouseData)),
+                true,
+                msg == WM_XBUTTONDOWN,
+            )
         } else if msg == WM_MBUTTONDOWN || msg == WM_MBUTTONUP {
             (MouseButtonTrigger::Middle, true, msg == WM_MBUTTONDOWN)
         } else if msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP {
@@ -706,7 +734,12 @@ impl GlobalMouseHook {
                     self.pending_replay_traces.push_drop_oldest(tr);
                 } else {
                     self.completed_latency_logs.try_push(tr);
-                    post_msg(self.host_hwnd, WM_APP_MOUSE_LATENCY_FLUSH, WPARAM(0), LPARAM(0));
+                    post_msg(
+                        self.host_hwnd,
+                        WM_APP_MOUSE_LATENCY_FLUSH,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
                 }
             }
         }

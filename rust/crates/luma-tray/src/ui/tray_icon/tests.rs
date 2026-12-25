@@ -6,15 +6,15 @@ use std::rc::Rc;
 use luma_platform::msg::WM_APP_TRAY_WHEEL;
 use luma_platform::types::AppConfig;
 use luma_platform::wide::to_wide_null;
-use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::RAWMOUSE;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, HC_ACTION, HWND_MESSAGE, MSG,
-    MSLLHOOKSTRUCT, PM_REMOVE, PeekMessageW, RI_MOUSE_WHEEL, RegisterClassExW,
-    UnregisterClassW, WHEEL_DELTA, WM_MOUSEMOVE, WM_MOUSEWHEEL, WNDCLASSEXW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, HC_ACTION, HWND_MESSAGE, MSG, MSLLHOOKSTRUCT,
+    PM_REMOVE, PeekMessageW, RI_MOUSE_WHEEL, RegisterClassExW, UnregisterClassW, WHEEL_DELTA,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WNDCLASSEXW,
 };
+use windows::core::PCWSTR;
 
 use super::{TrayCallbacks, TrayIcon, WheelDeltaAccumulator, make_wparam};
 
@@ -57,12 +57,20 @@ fn test_is_non_tray_explorer_class() {
     assert!(TrayIcon::is_non_tray_explorer_class("ExploreWClass"));
     assert!(TrayIcon::is_non_tray_explorer_class("#32768"));
     assert!(TrayIcon::is_non_tray_explorer_class("#32770"));
-    assert!(TrayIcon::is_non_tray_explorer_class("OperationStatusWindow"));
+    assert!(TrayIcon::is_non_tray_explorer_class(
+        "OperationStatusWindow"
+    ));
     assert!(TrayIcon::is_non_tray_explorer_class("TaskListThumbnailWnd"));
-    assert!(TrayIcon::is_non_tray_explorer_class("MultitaskingViewFrame"));
+    assert!(TrayIcon::is_non_tray_explorer_class(
+        "MultitaskingViewFrame"
+    ));
     assert!(!TrayIcon::is_non_tray_explorer_class("Shell_TrayWnd"));
-    assert!(!TrayIcon::is_non_tray_explorer_class("NotifyIconOverflowWindow"));
-    assert!(!TrayIcon::is_non_tray_explorer_class("TopLevelWindowForOverflowXamlIsland"));
+    assert!(!TrayIcon::is_non_tray_explorer_class(
+        "NotifyIconOverflowWindow"
+    ));
+    assert!(!TrayIcon::is_non_tray_explorer_class(
+        "TopLevelWindowForOverflowXamlIsland"
+    ));
     assert!(!TrayIcon::is_non_tray_explorer_class("tooltips_class32"));
 }
 
@@ -185,14 +193,22 @@ fn test_tray_hover_hook_and_raw_mouse_fallback() {
         mouseData: WHEEL_DELTA << 16,
         ..Default::default()
     };
-    assert!(tray.handle_low_level_mouse_event(HC_ACTION as i32, WPARAM(WM_MOUSEWHEEL as usize), &ms_in));
+    assert!(tray.handle_low_level_mouse_event(
+        HC_ACTION as i32,
+        WPARAM(WM_MOUSEWHEEL as usize),
+        &ms_in
+    ));
 
     let ms_out = MSLLHOOKSTRUCT {
         pt: POINT { x: 200, y: 200 },
         mouseData: WHEEL_DELTA << 16,
         ..Default::default()
     };
-    assert!(!tray.handle_low_level_mouse_event(HC_ACTION as i32, WPARAM(WM_MOUSEWHEEL as usize), &ms_out));
+    assert!(!tray.handle_low_level_mouse_event(
+        HC_ACTION as i32,
+        WPARAM(WM_MOUSEWHEEL as usize),
+        &ms_out
+    ));
 
     let mut msg = MSG::default();
     // SAFETY: `msg` is valid writable memory; drains messages posted to the test window.

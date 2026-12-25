@@ -129,7 +129,11 @@ impl FlyoutState {
             unsafe {
                 brush.SetColor(&palette.border_col);
                 rt.DrawRoundedRectangle(
-                    &rounded_rect(rect_f(0.5, 0.5, width_dip - 0.5, height_dip - 0.5), 8.0, 8.0),
+                    &rounded_rect(
+                        rect_f(0.5, 0.5, width_dip - 0.5, height_dip - 0.5),
+                        8.0,
+                        8.0,
+                    ),
                     brush,
                     1.0,
                     None,

@@ -7,13 +7,13 @@ use luma_platform::elevation::{create_single_instance_mutex, relaunch_elevated};
 use luma_platform::msg::WM_APP_SHOW_FLYOUT;
 use luma_platform::wide::to_wide_null;
 use luma_tray::app::{AppController, HOST_CLASS_NAME, HOST_WINDOW_TITLE};
-use windows::core::PCWSTR;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HINSTANCE, LPARAM, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{ReleaseMutex, Sleep};
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, FindWindowW, GetWindowThreadProcessId, PostMessageW,
 };
+use windows::core::PCWSTR;
 
 const MUTEX_NAME: &str = r"Local\LumaTray_SingleInstance_Mutex";
 

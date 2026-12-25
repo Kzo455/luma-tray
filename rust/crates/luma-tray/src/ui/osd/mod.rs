@@ -154,13 +154,8 @@ impl OsdWindow {
             self.state.text_format = Some(tf);
         }
 
-        if register_window_class(
-            h_inst,
-            OSD_CLASS_NAME,
-            wndproc_trampoline::<OsdState>,
-            None,
-        )
-        .is_err()
+        if register_window_class(h_inst, OSD_CLASS_NAME, wndproc_trampoline::<OsdState>, None)
+            .is_err()
         {
             return false;
         }
@@ -305,7 +300,15 @@ impl OsdState {
 
         // SAFETY: Valid window handle positioned without activating.
         unsafe {
-            let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w_px, h_px, SWP_NOACTIVATE);
+            let _ = SetWindowPos(
+                self.hwnd,
+                Some(HWND_TOPMOST),
+                x,
+                y,
+                w_px,
+                h_px,
+                SWP_NOACTIVATE,
+            );
         }
         if let Some(ref rt) = self.render_target {
             resize_render_target(rt, w_px, h_px, self.dpi);

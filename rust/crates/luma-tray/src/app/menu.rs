@@ -85,10 +85,22 @@ pub mod menu_id {
 pub enum MenuAction {
     SetSyncMode(SyncMode),
     ClearTargetButton(MouseChordTarget),
-    SetTargetButton { target: MouseChordTarget, button: MouseButtonTrigger },
-    ToggleTargetModifier { target: MouseChordTarget, modifier: u8 },
-    SetTargetStep { target: MouseChordTarget, step: i32 },
-    AdjustTargetStep { target: MouseChordTarget, delta: i32 },
+    SetTargetButton {
+        target: MouseChordTarget,
+        button: MouseButtonTrigger,
+    },
+    ToggleTargetModifier {
+        target: MouseChordTarget,
+        modifier: u8,
+    },
+    SetTargetStep {
+        target: MouseChordTarget,
+        step: i32,
+    },
+    AdjustTargetStep {
+        target: MouseChordTarget,
+        delta: i32,
+    },
     SwapTargets,
     ToggleInvert(MouseChordTarget),
     SetButtonMode(MouseButtonMode),
@@ -187,29 +199,95 @@ pub fn classify_menu_command(id: u32) -> Option<MenuAction> {
             modifier: MOUSE_MOD_WIN,
         },
 
-        IDM_MOUSE_BRIGHTNESS_STEP_1 => MenuAction::SetTargetStep { target: MouseChordTarget::Brightness, step: 1 },
-        IDM_MOUSE_BRIGHTNESS_STEP_2 => MenuAction::SetTargetStep { target: MouseChordTarget::Brightness, step: 2 },
-        IDM_MOUSE_BRIGHTNESS_STEP_3 => MenuAction::SetTargetStep { target: MouseChordTarget::Brightness, step: 3 },
-        IDM_MOUSE_BRIGHTNESS_STEP_5 => MenuAction::SetTargetStep { target: MouseChordTarget::Brightness, step: 5 },
-        IDM_MOUSE_BRIGHTNESS_STEP_10 => MenuAction::SetTargetStep { target: MouseChordTarget::Brightness, step: 10 },
-        IDM_MOUSE_BRIGHTNESS_STEP_15 => MenuAction::SetTargetStep { target: MouseChordTarget::Brightness, step: 15 },
-        IDM_MOUSE_BRIGHTNESS_STEP_20 => MenuAction::SetTargetStep { target: MouseChordTarget::Brightness, step: 20 },
-        IDM_MOUSE_BRIGHTNESS_STEP_INC => MenuAction::AdjustTargetStep { target: MouseChordTarget::Brightness, delta: 1 },
-        IDM_MOUSE_BRIGHTNESS_STEP_DEC => MenuAction::AdjustTargetStep { target: MouseChordTarget::Brightness, delta: -1 },
-        IDM_MOUSE_BRIGHTNESS_STEP_INC5 => MenuAction::AdjustTargetStep { target: MouseChordTarget::Brightness, delta: 5 },
-        IDM_MOUSE_BRIGHTNESS_STEP_DEC5 => MenuAction::AdjustTargetStep { target: MouseChordTarget::Brightness, delta: -5 },
+        IDM_MOUSE_BRIGHTNESS_STEP_1 => MenuAction::SetTargetStep {
+            target: MouseChordTarget::Brightness,
+            step: 1,
+        },
+        IDM_MOUSE_BRIGHTNESS_STEP_2 => MenuAction::SetTargetStep {
+            target: MouseChordTarget::Brightness,
+            step: 2,
+        },
+        IDM_MOUSE_BRIGHTNESS_STEP_3 => MenuAction::SetTargetStep {
+            target: MouseChordTarget::Brightness,
+            step: 3,
+        },
+        IDM_MOUSE_BRIGHTNESS_STEP_5 => MenuAction::SetTargetStep {
+            target: MouseChordTarget::Brightness,
+            step: 5,
+        },
+        IDM_MOUSE_BRIGHTNESS_STEP_10 => MenuAction::SetTargetStep {
+            target: MouseChordTarget::Brightness,
+            step: 10,
+        },
+        IDM_MOUSE_BRIGHTNESS_STEP_15 => MenuAction::SetTargetStep {
+            target: MouseChordTarget::Brightness,
+            step: 15,
+        },
+        IDM_MOUSE_BRIGHTNESS_STEP_20 => MenuAction::SetTargetStep {
+            target: MouseChordTarget::Brightness,
+            step: 20,
+        },
+        IDM_MOUSE_BRIGHTNESS_STEP_INC => MenuAction::AdjustTargetStep {
+            target: MouseChordTarget::Brightness,
+            delta: 1,
+        },
+        IDM_MOUSE_BRIGHTNESS_STEP_DEC => MenuAction::AdjustTargetStep {
+            target: MouseChordTarget::Brightness,
+            delta: -1,
+        },
+        IDM_MOUSE_BRIGHTNESS_STEP_INC5 => MenuAction::AdjustTargetStep {
+            target: MouseChordTarget::Brightness,
+            delta: 5,
+        },
+        IDM_MOUSE_BRIGHTNESS_STEP_DEC5 => MenuAction::AdjustTargetStep {
+            target: MouseChordTarget::Brightness,
+            delta: -5,
+        },
 
-        IDM_MOUSE_VOLUME_STEP_1 => MenuAction::SetTargetStep { target: MouseChordTarget::Volume, step: 1 },
-        IDM_MOUSE_VOLUME_STEP_2 => MenuAction::SetTargetStep { target: MouseChordTarget::Volume, step: 2 },
-        IDM_MOUSE_VOLUME_STEP_3 => MenuAction::SetTargetStep { target: MouseChordTarget::Volume, step: 3 },
-        IDM_MOUSE_VOLUME_STEP_5 => MenuAction::SetTargetStep { target: MouseChordTarget::Volume, step: 5 },
-        IDM_MOUSE_VOLUME_STEP_10 => MenuAction::SetTargetStep { target: MouseChordTarget::Volume, step: 10 },
-        IDM_MOUSE_VOLUME_STEP_15 => MenuAction::SetTargetStep { target: MouseChordTarget::Volume, step: 15 },
-        IDM_MOUSE_VOLUME_STEP_20 => MenuAction::SetTargetStep { target: MouseChordTarget::Volume, step: 20 },
-        IDM_MOUSE_VOLUME_STEP_INC => MenuAction::AdjustTargetStep { target: MouseChordTarget::Volume, delta: 1 },
-        IDM_MOUSE_VOLUME_STEP_DEC => MenuAction::AdjustTargetStep { target: MouseChordTarget::Volume, delta: -1 },
-        IDM_MOUSE_VOLUME_STEP_INC5 => MenuAction::AdjustTargetStep { target: MouseChordTarget::Volume, delta: 5 },
-        IDM_MOUSE_VOLUME_STEP_DEC5 => MenuAction::AdjustTargetStep { target: MouseChordTarget::Volume, delta: -5 },
+        IDM_MOUSE_VOLUME_STEP_1 => MenuAction::SetTargetStep {
+            target: MouseChordTarget::Volume,
+            step: 1,
+        },
+        IDM_MOUSE_VOLUME_STEP_2 => MenuAction::SetTargetStep {
+            target: MouseChordTarget::Volume,
+            step: 2,
+        },
+        IDM_MOUSE_VOLUME_STEP_3 => MenuAction::SetTargetStep {
+            target: MouseChordTarget::Volume,
+            step: 3,
+        },
+        IDM_MOUSE_VOLUME_STEP_5 => MenuAction::SetTargetStep {
+            target: MouseChordTarget::Volume,
+            step: 5,
+        },
+        IDM_MOUSE_VOLUME_STEP_10 => MenuAction::SetTargetStep {
+            target: MouseChordTarget::Volume,
+            step: 10,
+        },
+        IDM_MOUSE_VOLUME_STEP_15 => MenuAction::SetTargetStep {
+            target: MouseChordTarget::Volume,
+            step: 15,
+        },
+        IDM_MOUSE_VOLUME_STEP_20 => MenuAction::SetTargetStep {
+            target: MouseChordTarget::Volume,
+            step: 20,
+        },
+        IDM_MOUSE_VOLUME_STEP_INC => MenuAction::AdjustTargetStep {
+            target: MouseChordTarget::Volume,
+            delta: 1,
+        },
+        IDM_MOUSE_VOLUME_STEP_DEC => MenuAction::AdjustTargetStep {
+            target: MouseChordTarget::Volume,
+            delta: -1,
+        },
+        IDM_MOUSE_VOLUME_STEP_INC5 => MenuAction::AdjustTargetStep {
+            target: MouseChordTarget::Volume,
+            delta: 5,
+        },
+        IDM_MOUSE_VOLUME_STEP_DEC5 => MenuAction::AdjustTargetStep {
+            target: MouseChordTarget::Volume,
+            delta: -5,
+        },
 
         IDM_MOUSE_SWAP_TARGETS => MenuAction::SwapTargets,
         IDM_MOUSE_INVERT_BRIGHTNESS => MenuAction::ToggleInvert(MouseChordTarget::Brightness),
@@ -217,7 +295,9 @@ pub fn classify_menu_command(id: u32) -> Option<MenuAction> {
 
         IDM_MOUSE_BTN_MODE_AUTO => MenuAction::SetButtonMode(MouseButtonMode::Auto),
         IDM_MOUSE_BTN_MODE_DEFER => MenuAction::SetButtonMode(MouseButtonMode::AlwaysDefer),
-        IDM_MOUSE_BTN_MODE_PASSTHROUGH => MenuAction::SetButtonMode(MouseButtonMode::AlwaysPassThrough),
+        IDM_MOUSE_BTN_MODE_PASSTHROUGH => {
+            MenuAction::SetButtonMode(MouseButtonMode::AlwaysPassThrough)
+        }
 
         IDM_MOUSE_TOGGLE_LATENCY_LOG => MenuAction::ToggleLatencyLog,
         IDM_MOUSE_OPEN_LATENCY_LOG => MenuAction::OpenLatencyLog,
@@ -269,7 +349,9 @@ mod tests {
         );
         assert_eq!(
             classify_menu_command(menu_id::IDM_MOUSE_BTN_MODE_PASSTHROUGH),
-            Some(MenuAction::SetButtonMode(MouseButtonMode::AlwaysPassThrough))
+            Some(MenuAction::SetButtonMode(
+                MouseButtonMode::AlwaysPassThrough
+            ))
         );
         assert_eq!(
             classify_menu_command(menu_id::IDM_EXIT),

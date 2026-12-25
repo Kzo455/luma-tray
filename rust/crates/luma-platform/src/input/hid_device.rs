@@ -12,18 +12,17 @@ use std::path::PathBuf;
 use windows::Win32::Devices::HumanInterfaceDevice::USAGE_AND_PAGE;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::SystemInformation::GetLocalTime;
-use windows::Win32::UI::WindowsAndMessaging::{IsWindow, GIDC_ARRIVAL, GIDC_REMOVAL};
+use windows::Win32::UI::WindowsAndMessaging::{GIDC_ARRIVAL, GIDC_REMOVAL, IsWindow};
 
 pub use luma_core::input::hid::{
-    decode_raw_usage_value, format_inspector_log_line, HidDeviceReport, HidInputProcessor,
-    HidTriggeredAction, HidUsageEvent,
+    HidDeviceReport, HidInputProcessor, HidTriggeredAction, HidUsageEvent, decode_raw_usage_value,
+    format_inspector_log_line,
 };
 
 use crate::config::ConfigManager;
 use crate::input::raw_input::{
-    extract_hid_events, get_or_cache_device, parse_hid_header, read_raw_input_bytes,
-    register_hid_devices, unregister_hid_devices, AlignedStackBuf, CachedDeviceInfo,
-    RegisteredDevice,
+    AlignedStackBuf, CachedDeviceInfo, RegisteredDevice, extract_hid_events, get_or_cache_device,
+    parse_hid_header, read_raw_input_bytes, register_hid_devices, unregister_hid_devices,
 };
 use crate::timer::{kill_timer, set_timer};
 use crate::types::{AppConfig, HidInspectorLogEntry};
@@ -141,7 +140,8 @@ impl HidListener {
         // Temporarily take `raw_heap_buf` out of `self` so `buf_slice` does not alias `&mut self`
         // while dispatching callbacks / writing inspector logs. This is a zero-allocation header move.
         let mut raw_heap_buf = std::mem::take(&mut self.raw_heap_buf);
-        let handled = self.handle_raw_input_with_buffers(lparam, now_ms, &mut stack_buf, &mut raw_heap_buf);
+        let handled =
+            self.handle_raw_input_with_buffers(lparam, now_ms, &mut stack_buf, &mut raw_heap_buf);
         self.raw_heap_buf = raw_heap_buf;
         handled
     }
@@ -279,7 +279,8 @@ impl HidListener {
             return;
         }
         self.actions_buf.clear();
-        self.processor.tick_repeat_into(now_ms, &mut self.actions_buf);
+        self.processor
+            .tick_repeat_into(now_ms, &mut self.actions_buf);
         if let Some(cb) = self.on_action.as_mut() {
             for act in &self.actions_buf {
                 cb(act);
@@ -365,14 +366,14 @@ impl HidListener {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::mem::size_of;
     use luma_core::types::{HidAction, HidBinding, HidValueMode};
-    use windows::core::w;
+    use std::mem::size_of;
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassExW, UnregisterClassW,
-        HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSEXW,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_MESSAGE, RegisterClassExW,
+        UnregisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSEXW,
     };
+    use windows::core::w;
 
     fn default_test_bindings() -> Vec<HidBinding> {
         vec![

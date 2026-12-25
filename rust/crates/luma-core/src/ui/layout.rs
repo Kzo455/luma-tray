@@ -141,7 +141,12 @@ pub mod flyout {
 
     #[inline]
     pub const fn empty_refresh_button_rect() -> RectF {
-        RectF::new(20.0, HEADER_HEIGHT_DIP + 50.0, 118.0, HEADER_HEIGHT_DIP + 80.0)
+        RectF::new(
+            20.0,
+            HEADER_HEIGHT_DIP + 50.0,
+            118.0,
+            HEADER_HEIGHT_DIP + 80.0,
+        )
     }
 
     /// Compute slider hit-test rectangles in DIPs for `monitor_count` rows.
@@ -170,11 +175,7 @@ pub mod flyout {
             return None;
         }
         let row = ((dip_y - HEADER_HEIGHT_DIP) / ROW_HEIGHT_DIP) as usize;
-        if row < monitor_count {
-            Some(row)
-        } else {
-            None
-        }
+        if row < monitor_count { Some(row) } else { None }
     }
 
     /// Hit-test a DIP coordinate against the flyout's action buttons.
@@ -193,7 +194,8 @@ pub mod flyout {
     /// Map a horizontal DIP coordinate on the slider track to a clamped `0..=100` brightness value.
     #[inline]
     pub fn brightness_from_slider_x(dip_x: f32) -> i32 {
-        let norm = ((dip_x - SLIDER_LEFT_DIP) / (SLIDER_RIGHT_DIP - SLIDER_LEFT_DIP)).clamp(0.0, 1.0);
+        let norm =
+            ((dip_x - SLIDER_LEFT_DIP) / (SLIDER_RIGHT_DIP - SLIDER_LEFT_DIP)).clamp(0.0, 1.0);
         ((norm * 100.0).round() as i32).clamp(0, 100)
     }
 

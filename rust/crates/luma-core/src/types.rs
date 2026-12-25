@@ -70,8 +70,11 @@ pub struct VolumeState {
 /// Abstraction over system master volume control.
 pub trait VolumeControl: Send {
     fn get_volume(&mut self) -> Result<VolumeState, CoreError>;
-    fn adjust_volume(&mut self, delta: i32, unmute_if_raising: bool)
-        -> Result<VolumeState, CoreError>;
+    fn adjust_volume(
+        &mut self,
+        delta: i32,
+        unmute_if_raising: bool,
+    ) -> Result<VolumeState, CoreError>;
 }
 
 #[repr(u8)]

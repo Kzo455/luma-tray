@@ -2,11 +2,11 @@
 
 use super::*;
 use crate::types::MouseShortcutBinding;
-use windows::core::w;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, PeekMessageW, RegisterClassExW,
-    UnregisterClassW, HWND_MESSAGE, MSG, PM_REMOVE, WNDCLASSEXW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_MESSAGE, MSG, PM_REMOVE, PeekMessageW,
+    RegisterClassExW, UnregisterClassW, WNDCLASSEXW,
 };
+use windows::core::w;
 
 fn default_mouse_config() -> AppConfig {
     AppConfig {
@@ -124,7 +124,9 @@ fn test_unified_global_mouse_hook_part() {
                 time: now,
                 ..MSLLHOOKSTRUCT::default()
             };
-            assert!(hook.dispatch_low_level_mouse_for_test(WPARAM(WM_XBUTTONDOWN as usize), &ms_down));
+            assert!(
+                hook.dispatch_low_level_mouse_for_test(WPARAM(WM_XBUTTONDOWN as usize), &ms_down)
+            );
             let ms_up = MSLLHOOKSTRUCT {
                 mouseData: (x_btn as u32) << 16,
                 time: now,
@@ -136,7 +138,11 @@ fn test_unified_global_mouse_hook_part() {
         // Case A: sent == 2 with synchronous LowLevelMouseProc removing from pending_replay_traces
         fn replay_case_a(btn: MouseButtonTrigger) -> u32 {
             let ptr = TEST_HOOK_PTR.load(Ordering::SeqCst);
-            let x_btn = if btn == MouseButtonTrigger::XButton1 { XBUTTON1 } else { XBUTTON2 };
+            let x_btn = if btn == MouseButtonTrigger::XButton1 {
+                XBUTTON1
+            } else {
+                XBUTTON2
+            };
             let inj_down = MSLLHOOKSTRUCT {
                 flags: LLMHF_INJECTED,
                 mouseData: (x_btn as u32) << 16,
@@ -151,7 +157,8 @@ fn test_unified_global_mouse_hook_part() {
             };
             // SAFETY: `TEST_HOOK_PTR` points to the live `mouse_hook` local on this thread.
             unsafe {
-                (*ptr).dispatch_low_level_mouse_for_test(WPARAM(WM_XBUTTONDOWN as usize), &inj_down);
+                (*ptr)
+                    .dispatch_low_level_mouse_for_test(WPARAM(WM_XBUTTONDOWN as usize), &inj_down);
                 (*ptr).dispatch_low_level_mouse_for_test(WPARAM(WM_XBUTTONUP as usize), &inj_up);
             }
             2
@@ -161,8 +168,14 @@ fn test_unified_global_mouse_hook_part() {
         assert_eq!(mouse_hook.pending_replay_trace_count_for_test(), 1);
         mouse_hook.handle_replay_message(WPARAM(MouseButtonTrigger::XButton1 as usize));
         assert_eq!(mouse_hook.pending_replay_trace_count_for_test(), 0);
-        assert_eq!(mouse_hook.pending_guard_down_for_test(MouseButtonTrigger::XButton1), 0);
-        assert_eq!(mouse_hook.pending_guard_up_for_test(MouseButtonTrigger::XButton1), 0);
+        assert_eq!(
+            mouse_hook.pending_guard_down_for_test(MouseButtonTrigger::XButton1),
+            0
+        );
+        assert_eq!(
+            mouse_hook.pending_guard_up_for_test(MouseButtonTrigger::XButton1),
+            0
+        );
         assert!(!mouse_hook.completed_latency_logs_for_test().is_empty());
         let rec = mouse_hook.completed_latency_logs_for_test().last().unwrap();
         assert_eq!(rec.send_input_sent, 2);
@@ -180,15 +193,35 @@ fn test_unified_global_mouse_hook_part() {
         assert_eq!(mouse_hook.pending_replay_trace_count_for_test(), 1);
         mouse_hook.handle_replay_message(WPARAM(MouseButtonTrigger::XButton1 as usize));
         assert_eq!(mouse_hook.pending_replay_trace_count_for_test(), 0);
-        assert_eq!(mouse_hook.pending_guard_down_for_test(MouseButtonTrigger::XButton1), 0);
-        assert_eq!(mouse_hook.pending_guard_up_for_test(MouseButtonTrigger::XButton1), 0);
-        assert_eq!(mouse_hook.completed_latency_logs_for_test().len(), before_zero + 1);
-        assert_eq!(mouse_hook.completed_latency_logs_for_test().last().unwrap().send_input_sent, 0);
+        assert_eq!(
+            mouse_hook.pending_guard_down_for_test(MouseButtonTrigger::XButton1),
+            0
+        );
+        assert_eq!(
+            mouse_hook.pending_guard_up_for_test(MouseButtonTrigger::XButton1),
+            0
+        );
+        assert_eq!(
+            mouse_hook.completed_latency_logs_for_test().len(),
+            before_zero + 1
+        );
+        assert_eq!(
+            mouse_hook
+                .completed_latency_logs_for_test()
+                .last()
+                .unwrap()
+                .send_input_sent,
+            0
+        );
 
         // Case C: sent == 1
         fn replay_case_c(btn: MouseButtonTrigger) -> u32 {
             let ptr = TEST_HOOK_PTR.load(Ordering::SeqCst);
-            let x_btn = if btn == MouseButtonTrigger::XButton1 { XBUTTON1 } else { XBUTTON2 };
+            let x_btn = if btn == MouseButtonTrigger::XButton1 {
+                XBUTTON1
+            } else {
+                XBUTTON2
+            };
             let inj_down = MSLLHOOKSTRUCT {
                 flags: LLMHF_INJECTED,
                 mouseData: (x_btn as u32) << 16,
@@ -197,7 +230,8 @@ fn test_unified_global_mouse_hook_part() {
             };
             // SAFETY: `TEST_HOOK_PTR` points to the live `mouse_hook` local on this thread.
             unsafe {
-                (*ptr).dispatch_low_level_mouse_for_test(WPARAM(WM_XBUTTONDOWN as usize), &inj_down);
+                (*ptr)
+                    .dispatch_low_level_mouse_for_test(WPARAM(WM_XBUTTONDOWN as usize), &inj_down);
             }
             1
         }
@@ -207,17 +241,31 @@ fn test_unified_global_mouse_hook_part() {
         assert_eq!(mouse_hook.pending_replay_trace_count_for_test(), 1);
         mouse_hook.handle_replay_message(WPARAM(MouseButtonTrigger::XButton1 as usize));
         assert_eq!(mouse_hook.pending_replay_trace_count_for_test(), 0);
-        assert_eq!(mouse_hook.pending_guard_down_for_test(MouseButtonTrigger::XButton1), 0);
-        assert_eq!(mouse_hook.pending_guard_up_for_test(MouseButtonTrigger::XButton1), 0);
-        assert_eq!(mouse_hook.completed_latency_logs_for_test().len(), before_one + 1);
-        assert_eq!(mouse_hook.completed_latency_logs_for_test().last().unwrap().send_input_sent, 1);
+        assert_eq!(
+            mouse_hook.pending_guard_down_for_test(MouseButtonTrigger::XButton1),
+            0
+        );
+        assert_eq!(
+            mouse_hook.pending_guard_up_for_test(MouseButtonTrigger::XButton1),
+            0
+        );
+        assert_eq!(
+            mouse_hook.completed_latency_logs_for_test().len(),
+            before_one + 1
+        );
+        assert_eq!(
+            mouse_hook
+                .completed_latency_logs_for_test()
+                .last()
+                .unwrap()
+                .send_input_sent,
+            1
+        );
 
         mouse_hook.set_replay_tap_fn_for_test(None);
         let mut msg = MSG::default();
         // SAFETY: Draining queued test messages for our own message-only window.
-        unsafe {
-            while PeekMessageW(&mut msg, Some(hwnd), 0, 0, PM_REMOVE).as_bool() {}
-        }
+        unsafe { while PeekMessageW(&mut msg, Some(hwnd), 0, 0, PM_REMOVE).as_bool() {} }
         TEST_HOOK_PTR.store(ptr::null_mut(), Ordering::SeqCst);
     }
 

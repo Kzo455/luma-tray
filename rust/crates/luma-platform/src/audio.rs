@@ -2,22 +2,22 @@
 //! Direct port of `src/audio/audio_controller.h` and `src/audio/audio_controller.cpp`.
 
 use std::fmt;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
-use windows::core::{implement, HRESULT, PCWSTR, Result as WinResult};
+use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Foundation::{
     CO_E_OBJNOTCONNECTED, ERROR_NOT_FOUND, HWND, LPARAM, RPC_E_DISCONNECTED, WPARAM,
 };
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
-    eConsole, eMultimedia, eRender, EDataFlow, ERole, IMMDeviceEnumerator, IMMNotificationClient,
-    IMMNotificationClient_Impl, MMDeviceEnumerator, AUDCLNT_E_DEVICE_INVALIDATED,
-    AUDCLNT_E_SERVICE_NOT_RUNNING,
+    AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_E_SERVICE_NOT_RUNNING, EDataFlow, ERole,
+    IMMDeviceEnumerator, IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator,
+    eConsole, eMultimedia, eRender,
 };
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
-use windows::Win32::Foundation::PROPERTYKEY;
+use windows::core::{HRESULT, PCWSTR, Result as WinResult, implement};
 
 use luma_core::error::CoreError;
 use luma_core::types::{Percent, VolumeState};
@@ -98,7 +98,12 @@ impl IMMNotificationClient_Impl for AudioNotificationClient_Impl {
                 let target = HWND(target_raw as *mut std::ffi::c_void);
                 // SAFETY: `target` was stored from a valid HWND before shutdown clears `active`.
                 let res = unsafe {
-                    PostMessageW(Some(target), WM_APP_AUDIO_ENDPOINT_CHANGED, WPARAM(0), LPARAM(0))
+                    PostMessageW(
+                        Some(target),
+                        WM_APP_AUDIO_ENDPOINT_CHANGED,
+                        WPARAM(0),
+                        LPARAM(0),
+                    )
                 };
                 if res.is_err() {
                     self.state.post_pending.store(false, Ordering::Release);
@@ -343,7 +348,9 @@ impl AudioController {
                 let new_scalar = (new_pct as f32) / 100.0_f32;
                 if let Err(err) =
                     // SAFETY: `endpoint` is valid; `new_scalar` is in `0.0..=1.0`; null context GUID is permitted.
-                    unsafe { endpoint.SetMasterVolumeLevelScalar(new_scalar, std::ptr::null()) }
+                    unsafe {
+                        endpoint.SetMasterVolumeLevelScalar(new_scalar, std::ptr::null())
+                    }
                 {
                     if attempt == 0
                         && is_endpoint_transient_error(err.code())
@@ -378,13 +385,13 @@ impl AudioController {
 mod tests {
     use super::*;
     use std::mem::size_of;
-    use windows::core::w;
-    use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassExW, UnregisterClassW,
-        HWND_MESSAGE, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSEXW,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_MESSAGE, RegisterClassExW,
+        UnregisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE, WNDCLASSEXW,
     };
+    use windows::core::w;
 
     unsafe extern "system" fn test_wnd_proc(
         hwnd: HWND,

@@ -22,10 +22,8 @@ use luma_platform::sync_engine::SyncEngine;
 use luma_platform::timer::kill_timer;
 use luma_platform::types::{AppConfig, MouseChordTarget};
 use luma_platform::wide::{equals_wide_ignore_case, to_wide_null};
-use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
-    ERROR_CLASS_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT,
-    WPARAM,
+    ERROR_CLASS_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1CreateFactory, ID2D1Factory,
@@ -44,6 +42,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_INPUT, WM_INPUT_DEVICE_CHANGE, WM_NCCREATE, WM_NCDESTROY, WM_POWERBROADCAST,
     WM_QUERYENDSESSION, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
+use windows::core::PCWSTR;
 
 use crate::services::monitor_manager::MonitorManager;
 use crate::ui::flyout::{FlyoutCallbacks, FlyoutWindow};
@@ -254,8 +253,12 @@ impl AppController {
                 }
             };
 
-        if !self.flyout.initialize(h_inst, flyout_cb, Some(&d2d_factory), Some(&dwrite_factory))
-            || !self.osd.initialize(h_inst, Some(&d2d_factory), Some(&dwrite_factory))
+        if !self
+            .flyout
+            .initialize(h_inst, flyout_cb, Some(&d2d_factory), Some(&dwrite_factory))
+            || !self
+                .osd
+                .initialize(h_inst, Some(&d2d_factory), Some(&dwrite_factory))
         {
             self.shutdown();
             return false;
@@ -290,7 +293,8 @@ impl AppController {
                 if app.flyout.is_visible() && !app.flyout.hwnd().is_invalid() {
                     let mut flyout_rect = RECT::default();
                     // SAFETY: `flyout_rect` is valid writable memory; HWND checked non-invalid.
-                    let got_rect = unsafe { GetWindowRect(app.flyout.hwnd(), &mut flyout_rect) }.is_ok();
+                    let got_rect =
+                        unsafe { GetWindowRect(app.flyout.hwnd(), &mut flyout_rect) }.is_ok();
                     // SAFETY: `flyout_rect` is a valid local `RECT`.
                     if got_rect && unsafe { PtInRect(&flyout_rect, pt) }.as_bool() {
                         return false;
@@ -305,7 +309,11 @@ impl AppController {
             })),
             release_external_hover_hook: Some(Box::new(move || {
                 // SAFETY: Runs synchronously on the UI thread while `self_ptr` is alive.
-                unsafe { (&mut *self_ptr).mouse_hook.set_tray_hover_hook_needed(false) };
+                unsafe {
+                    (&mut *self_ptr)
+                        .mouse_hook
+                        .set_tray_hover_hook_needed(false)
+                };
             })),
             is_external_hover_hook_active: Some(Box::new(move || {
                 // SAFETY: Runs synchronously on the UI thread while `self_ptr` is alive.
@@ -366,9 +374,7 @@ impl AppController {
             }),
             None,
         ) {
-            debug_log(
-                "LumaTray: HidListener initialization failed; HID shortcuts unavailable.\n",
-            );
+            debug_log("LumaTray: HidListener initialization failed; HID shortcuts unavailable.\n");
         }
 
         let tx_power_bright = tx.clone();

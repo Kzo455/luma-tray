@@ -62,14 +62,21 @@ pub fn format_mouse_tap_latency_record_into(rec: &MouseTapLatencyRecord, out: &m
     let refresh_fg_us = qpc_delta_us(rec.qpc_down_enter, rec.qpc_down_refresh_end, rec.qpc_freq);
     let down_hook_us = qpc_delta_us(rec.qpc_down_enter, rec.qpc_down_exit, rec.qpc_freq);
     let up_hook_us = qpc_delta_us(rec.qpc_up_enter, rec.qpc_up_exit, rec.qpc_freq);
-    let post_to_replay_us = qpc_delta_us(rec.qpc_up_post_replay, rec.qpc_replay_enter, rec.qpc_freq);
-    let send_input_us = qpc_delta_us(rec.qpc_send_input_start, rec.qpc_send_input_end, rec.qpc_freq);
-    let send_to_inj_down_us =
-        qpc_delta_us(rec.qpc_send_input_start, rec.qpc_inj_down_exit, rec.qpc_freq);
+    let post_to_replay_us =
+        qpc_delta_us(rec.qpc_up_post_replay, rec.qpc_replay_enter, rec.qpc_freq);
+    let send_input_us = qpc_delta_us(
+        rec.qpc_send_input_start,
+        rec.qpc_send_input_end,
+        rec.qpc_freq,
+    );
+    let send_to_inj_down_us = qpc_delta_us(
+        rec.qpc_send_input_start,
+        rec.qpc_inj_down_exit,
+        rec.qpc_freq,
+    );
     let send_to_inj_up_us =
         qpc_delta_us(rec.qpc_send_input_start, rec.qpc_inj_up_exit, rec.qpc_freq);
-    let release_to_inj_up_us =
-        qpc_delta_us(rec.qpc_up_enter, rec.qpc_inj_up_exit, rec.qpc_freq);
+    let release_to_inj_up_us = qpc_delta_us(rec.qpc_up_enter, rec.qpc_inj_up_exit, rec.qpc_freq);
     let hold_ms = if rec.up_tick64 >= rec.down_tick64 && rec.down_tick64 > 0 {
         rec.up_tick64 - rec.down_tick64
     } else {

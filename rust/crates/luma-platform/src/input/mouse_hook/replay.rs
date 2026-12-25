@@ -7,17 +7,18 @@ use std::io::Write as _;
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::System::SystemInformation::{GetLocalTime, GetTickCount64};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
+    INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
     MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT,
+    SendInput,
 };
 use windows::Win32::UI::WindowsAndMessaging::{HC_ACTION, MSLLHOOKSTRUCT, XBUTTON1, XBUTTON2};
 
-use super::{post_msg, query_qpc_now, GlobalMouseHook};
+use super::{GlobalMouseHook, post_msg, query_qpc_now};
 use crate::config::ConfigManager;
 use crate::types::{MouseButtonTrigger, WM_APP_MOUSE_LATENCY_FLUSH};
 use luma_core::input::mouse::{
-    format_mouse_tap_latency_record_into, trace_slot_index, MouseChordProcessor,
-    MouseTapLatencyRecord,
+    MouseChordProcessor, MouseTapLatencyRecord, format_mouse_tap_latency_record_into,
+    trace_slot_index,
 };
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -150,7 +151,12 @@ impl GlobalMouseHook {
                 if sent < 2 {
                     let trace = self.pending_replay_traces.remove(pos);
                     self.completed_latency_logs.try_push(trace);
-                    post_msg(self.host_hwnd, WM_APP_MOUSE_LATENCY_FLUSH, WPARAM(0), LPARAM(0));
+                    post_msg(
+                        self.host_hwnd,
+                        WM_APP_MOUSE_LATENCY_FLUSH,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
                 }
             } else {
                 for rec in self.completed_latency_logs.as_mut_slice().iter_mut().rev() {
@@ -273,7 +279,12 @@ impl GlobalMouseHook {
     ) {
         let qpc_exit = query_qpc_now();
         let mut remove_idx = None;
-        for (idx, tr) in self.pending_replay_traces.as_mut_slice().iter_mut().enumerate() {
+        for (idx, tr) in self
+            .pending_replay_traces
+            .as_mut_slice()
+            .iter_mut()
+            .enumerate()
+        {
             if tr.button != btn || tr.qpc_replay_enter == 0 {
                 continue;
             }
@@ -302,7 +313,12 @@ impl GlobalMouseHook {
         if let Some(idx) = remove_idx {
             let done = self.pending_replay_traces.remove(idx);
             self.completed_latency_logs.try_push(done);
-            post_msg(self.host_hwnd, WM_APP_MOUSE_LATENCY_FLUSH, WPARAM(0), LPARAM(0));
+            post_msg(
+                self.host_hwnd,
+                WM_APP_MOUSE_LATENCY_FLUSH,
+                WPARAM(0),
+                LPARAM(0),
+            );
         }
     }
 
@@ -328,11 +344,17 @@ impl GlobalMouseHook {
 
     pub fn pending_guard_down_for_test(&self, btn: MouseButtonTrigger) -> i32 {
         let idx = trace_slot_index(btn);
-        self.replay_guards.get(idx).map(|g| g.pending_down).unwrap_or(0)
+        self.replay_guards
+            .get(idx)
+            .map(|g| g.pending_down)
+            .unwrap_or(0)
     }
 
     pub fn pending_guard_up_for_test(&self, btn: MouseButtonTrigger) -> i32 {
         let idx = trace_slot_index(btn);
-        self.replay_guards.get(idx).map(|g| g.pending_up).unwrap_or(0)
+        self.replay_guards
+            .get(idx)
+            .map(|g| g.pending_up)
+            .unwrap_or(0)
     }
 }

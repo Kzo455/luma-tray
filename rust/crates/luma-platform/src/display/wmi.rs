@@ -4,11 +4,11 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 
-use windows::core::{w, BSTR};
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoSetProxyBlanket, CLSCTX_INPROC_SERVER, EOAC_NONE, RPC_C_AUTHN_LEVEL_CALL,
+    CLSCTX_INPROC_SERVER, CoCreateInstance, CoSetProxyBlanket, EOAC_NONE, RPC_C_AUTHN_LEVEL_CALL,
     RPC_C_IMP_LEVEL_IMPERSONATE,
 };
+use windows::core::{BSTR, w};
 
 use crate::com::BstrGuard;
 use crate::types::{BackendType, Percent, clamp_brightness};
@@ -25,8 +25,8 @@ use windows::Win32::System::Variant::{
     VT_TYPEMASK, VT_UI1, VT_UI2, VT_UI4, VT_UINT,
 };
 use windows::Win32::System::Wmi::{
-    IEnumWbemClassObject, IWbemClassObject, IWbemLocator, IWbemServices, WbemLocator,
-    WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_INFINITE,
+    IEnumWbemClassObject, IWbemClassObject, IWbemLocator, IWbemServices, WBEM_FLAG_FORWARD_ONLY,
+    WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_INFINITE, WbemLocator,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -369,7 +369,13 @@ impl WmiBackend {
             let mut cls: Option<IWbemClassObject> = None;
             // SAFETY: `services` is connected and `cls_name` is a valid `BSTR`.
             if unsafe {
-                services.GetObject(cls_name.as_bstr(), Default::default(), None, Some(&mut cls), None)
+                services.GetObject(
+                    cls_name.as_bstr(),
+                    Default::default(),
+                    None,
+                    Some(&mut cls),
+                    None,
+                )
             }
             .is_err()
             {
@@ -384,7 +390,12 @@ impl WmiBackend {
             let mut in_params_def: Option<IWbemClassObject> = None;
             // SAFETY: `cls` is a valid WMI class definition object.
             if unsafe {
-                cls.GetMethod(w!("WmiSetBrightness"), 0, &mut in_params_def, std::ptr::null_mut())
+                cls.GetMethod(
+                    w!("WmiSetBrightness"),
+                    0,
+                    &mut in_params_def,
+                    std::ptr::null_mut(),
+                )
             }
             .is_err()
             {
@@ -511,8 +522,7 @@ impl WmiBackend {
                         code = val as u32;
                     }
                     r
-                } else if elem_vt == VT_UI1
-                    || (elem_vt == VT_EMPTY && elem_size == size_of::<u8>())
+                } else if elem_vt == VT_UI1 || (elem_vt == VT_EMPTY && elem_size == size_of::<u8>())
                 {
                     let mut val: u8 = 0;
                     let r = SafeArrayGetElement(parray, &i, &mut val as *mut u8 as *mut c_void);
@@ -568,7 +578,7 @@ impl WmiBackend {
 mod tests {
     use super::*;
     use windows::Win32::System::Com::{
-        CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED, SAFEARRAYBOUND,
+        COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize, SAFEARRAYBOUND,
     };
     use windows::Win32::System::Ole::{SafeArrayCreate, SafeArrayPutElement};
     use windows::Win32::System::Variant::VariantClear;
@@ -619,7 +629,10 @@ mod tests {
             r"DISPLAY\BOE08B4\4&1a2b3c&0&UID8_0",
             r"\\?\DISPLAY#BOE08B4#4&1a2b3c&0&UID8_1#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}"
         ));
-        assert!(!WmiBackend::matches_device_path("", r"\\?\DISPLAY#BOE08B4#1"));
+        assert!(!WmiBackend::matches_device_path(
+            "",
+            r"\\?\DISPLAY#BOE08B4#1"
+        ));
 
         // VT_ARRAY | VT_I4 (4-byte elements, real WmiMonitorID.UserFriendlyName shape)
         let mut v_i4 = make_safearray_variant(
@@ -638,7 +651,9 @@ mod tests {
         // VT_ARRAY | VT_UI2
         let mut v_u16 = make_safearray_variant(
             VT_UI2,
-            &['D' as i32, 'e' as i32, 'l' as i32, 'l' as i32, ' ' as i32, 0],
+            &[
+                'D' as i32, 'e' as i32, 'l' as i32, 'l' as i32, ' ' as i32, 0,
+            ],
         );
         assert_eq!(WmiBackend::decode_uint16_safearray(&v_u16), "Dell");
         // SAFETY: `v_u16` owns a valid `SAFEARRAY` allocated by `make_safearray_variant`.

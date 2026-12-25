@@ -11,7 +11,6 @@ use luma_platform::elevation::is_foreground_window_higher_integrity;
 use luma_platform::msg::{WM_APP_TRAY_HOVER_CHECK, WM_APP_TRAY_WHEEL, hiword};
 use luma_platform::timer::{kill_timer, set_timer};
 use luma_platform::wide::to_wide_null;
-use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
     ERROR_INSUFFICIENT_BUFFER, GetLastError, HMODULE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
@@ -27,9 +26,10 @@ use windows::Win32::UI::Input::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, FindWindowW, GA_ROOT, GetAncestor, GetClassNameW, GetCursorPos,
     GetSystemMetrics, GetWindowThreadProcessId, HC_ACTION, HHOOK, IsWindow, MSLLHOOKSTRUCT,
-    PostMessageW, RI_MOUSE_WHEEL, SM_CXSMICON, SetWindowsHookExW, UnhookWindowsHookEx,
-    WH_MOUSE_LL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WindowFromPoint,
+    PostMessageW, RI_MOUSE_WHEEL, SM_CXSMICON, SetWindowsHookExW, UnhookWindowsHookEx, WH_MOUSE_LL,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WindowFromPoint,
 };
+use windows::core::PCWSTR;
 
 use super::{TrayIcon, get_wheel_delta_wparam, make_wparam, mul_div};
 

@@ -14,7 +14,6 @@ use luma_platform::msg::{WM_APP_TRAY, loword};
 use luma_platform::theme::system_uses_light_theme;
 use luma_platform::types::AppConfig;
 use luma_platform::wide::to_wide_null;
-use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION,
@@ -26,6 +25,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     LR_DEFAULTCOLOR, LoadIconW, LoadImageW, RegisterWindowMessageW, SM_CXSMICON, SM_CYSMICON,
     WHEEL_DELTA, WM_CONTEXTMENU, WM_LBUTTONUP, WM_MOUSEMOVE, WM_RBUTTONUP,
 };
+use windows::core::PCWSTR;
 
 pub use crate::app::menu::menu_id;
 
@@ -138,7 +138,10 @@ impl fmt::Debug for TrayCallbacks {
             .field("on_left_click", &self.on_left_click.is_some())
             .field("on_menu_command", &self.on_menu_command.is_some())
             .field("on_mouse_wheel", &self.on_mouse_wheel.is_some())
-            .field("can_intercept_wheel_at", &self.can_intercept_wheel_at.is_some())
+            .field(
+                "can_intercept_wheel_at",
+                &self.can_intercept_wheel_at.is_some(),
+            )
             .field("is_startup_enabled", &self.is_startup_enabled.is_some())
             .field(
                 "acquire_external_hover_hook",

@@ -4,11 +4,10 @@
 use std::mem::size_of;
 
 use windows::Win32::Devices::Display::{
-    DisplayConfigGetDeviceInfo, DisplayConfigSetDeviceInfo,
     DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
     DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, DISPLAYCONFIG_DEVICE_INFO_HEADER,
     DISPLAYCONFIG_DEVICE_INFO_TYPE, DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO,
-    DISPLAYCONFIG_SDR_WHITE_LEVEL,
+    DISPLAYCONFIG_SDR_WHITE_LEVEL, DisplayConfigGetDeviceInfo, DisplayConfigSetDeviceInfo,
 };
 use windows::Win32::Foundation::{ERROR_SUCCESS, LUID};
 

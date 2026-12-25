@@ -69,11 +69,7 @@ pub fn serialize_ini(config: &AppConfig) -> String {
         "brightness_step={}",
         config.mouse_brightness_step.clamp(1, 50)
     );
-    let _ = writeln!(
-        out,
-        "volume_step={}",
-        config.mouse_volume_step.clamp(1, 50)
-    );
+    let _ = writeln!(out, "volume_step={}", config.mouse_volume_step.clamp(1, 50));
     let excluded: Vec<&str> = config
         .mouse_excluded_processes
         .iter()

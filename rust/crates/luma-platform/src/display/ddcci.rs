@@ -4,15 +4,17 @@
 use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
 
-use windows::core::BOOL;
 use windows::Win32::Devices::Display::{
     DestroyPhysicalMonitor, GetMonitorBrightness, GetNumberOfPhysicalMonitorsFromHMONITOR,
-    GetPhysicalMonitorsFromHMONITOR, GetVCPFeatureAndVCPFeatureReply, SetMonitorBrightness,
-    SetVCPFeature, PHYSICAL_MONITOR,
+    GetPhysicalMonitorsFromHMONITOR, GetVCPFeatureAndVCPFeatureReply, PHYSICAL_MONITOR,
+    SetMonitorBrightness, SetVCPFeature,
 };
-use windows::Win32::Foundation::{GetLastError, SetLastError, ERROR_SUCCESS, HANDLE, LPARAM, RECT};
-use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW};
+use windows::Win32::Foundation::{ERROR_SUCCESS, GetLastError, HANDLE, LPARAM, RECT, SetLastError};
+use windows::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW,
+};
 use windows::Win32::System::Threading::Sleep;
+use windows::core::BOOL;
 
 use crate::display::topology::{DisplayDeviceEntry, DisplayTargetInfo, DisplayTopology};
 use crate::types::{BackendType, Percent};

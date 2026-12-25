@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use crate::types::{
-    clamp_brightness, Clock, HidAction, HidBinding, HidInspectorLogEntry, HidValueMode,
+    Clock, HidAction, HidBinding, HidInspectorLogEntry, HidValueMode, clamp_brightness,
 };
 
 #[inline]
@@ -375,7 +375,8 @@ impl HidInputProcessor {
     }
 
     pub fn remove_device(&mut self, device_key: usize) {
-        self.held_devices.retain(|_, hs| hs.device_key != device_key);
+        self.held_devices
+            .retain(|_, hs| hs.device_key != device_key);
     }
 
     pub fn clear_held(&mut self) {
@@ -626,7 +627,10 @@ mod tests {
             ..Default::default()
         };
         clock.set(15_000);
-        assert_eq!(proc.process_report_with_clock(&rep_id1, &clock, None).len(), 1);
+        assert_eq!(
+            proc.process_report_with_clock(&rep_id1, &clock, None).len(),
+            1
+        );
         assert_eq!(proc.held_device_count(), 1);
 
         let rep_id2 = HidDeviceReport {
