@@ -1,61 +1,39 @@
-[package]
-name = "luma-tray"
-version = "1.0.0"
-edition = "2021"
-build = "build.rs"
-
-[lib]
-name = "luma_tray"
-path = "src/lib.rs"
-
-[[bin]]
-name = "luma-tray"
-path = "src/main.rs"
-test = false
-
-[dependencies]
-windows-core = "0.101.0"
-
-[dependencies.windows]
-version = "0.101.0"
-features = [
-    "Foundation_Numerics",
-    "Win32_Devices_Display",
-    "Win32_Devices_HumanInterfaceDevice",
-    "Win32_Foundation",
-    "Win32_Graphics_Direct2D",
-    "Win32_Graphics_Direct2D_Common",
-    "Win32_Graphics_DirectWrite",
-    "Win32_Graphics_Dwm",
-    "Win32_Graphics_Dxgi_Common",
-    "Win32_Graphics_Gdi",
-    "Win32_Media_Audio",
-    "Win32_Media_Audio_Endpoints",
-    "Win32_Security",
-    "Win32_Security_Authorization",
-    "Win32_System_Com",
-    "Win32_System_Com_StructuredStorage",
-    "Win32_System_Diagnostics_Debug",
-    "Win32_System_LibraryLoader",
-    "Win32_System_Ole",
-    "Win32_System_Performance",
-    "Win32_System_Power",
-    "Win32_System_Registry",
-    "Win32_System_SystemInformation",
-    "Win32_System_SystemServices",
-    "Win32_System_TaskScheduler",
-    "Win32_System_Threading",
-    "Win32_System_Variant",
-    "Win32_System_Wmi",
-    "Win32_UI_Accessibility",
-    "Win32_UI_Controls",
-    "Win32_UI_HiDpi",
-    "Win32_UI_Input",
-    "Win32_UI_Input_KeyboardAndMouse",
-    "Win32_UI_Shell",
-    "Win32_UI_Shell_PropertiesSystem",
-    "Win32_UI_WindowsAndMessaging",
+[workspace]
+resolver = "3"
+members = [
+    "crates/luma-core",
+    "crates/luma-platform",
+    "crates/luma-tray",
 ]
 
-[build-dependencies]
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+luma-core = { path = "crates/luma-core" }
+luma-platform = { path = "crates/luma-platform" }
+windows = "0.101.0"
+windows-core = "0.101.0"
+thiserror = "2"
+bitflags = "2"
+log = "0.4"
 embed-resource = "3.0.12"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+missing_debug_implementations = "warn"
+# TODO(Phase C): flip these to "deny" once domain refactors complete.
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+undocumented_unsafe_blocks = "warn"
+# TODO(Phase C): flip these to "deny" once domain refactors complete.
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
