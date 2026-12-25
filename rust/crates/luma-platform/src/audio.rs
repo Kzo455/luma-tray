@@ -1,6 +1,7 @@
 //! Core Audio master volume controller (IMMDeviceEnumerator / IAudioEndpointVolume).
 //! Direct port of `src/audio/audio_controller.h` and `src/audio/audio_controller.cpp`.
 
+use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Arc;
 
@@ -17,6 +18,9 @@ use windows::Win32::Media::Audio::{
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 use windows::Win32::Foundation::PROPERTYKEY;
+
+use luma_core::error::CoreError;
+use luma_core::types::{Percent, VolumeState};
 
 use crate::types::WM_APP_AUDIO_ENDPOINT_CHANGED;
 
@@ -84,18 +88,20 @@ impl IMMNotificationClient_Impl for AudioNotificationClient_Impl {
         role: ERole,
         _pwstrdefaultdeviceid: &PCWSTR,
     ) -> WinResult<()> {
-        if flow == eRender && (role == eConsole || role == eMultimedia) {
-            if self.state.active.load(Ordering::Acquire) {
-                self.state.dirty.store(true, Ordering::Release);
-                let target_raw = self.state.hwnd.load(Ordering::Acquire);
-                if target_raw != 0 && !self.state.post_pending.swap(true, Ordering::AcqRel) {
-                    let target = HWND(target_raw as *mut std::ffi::c_void);
-                    let res = unsafe {
-                        PostMessageW(Some(target), WM_APP_AUDIO_ENDPOINT_CHANGED, WPARAM(0), LPARAM(0))
-                    };
-                    if res.is_err() {
-                        self.state.post_pending.store(false, Ordering::Release);
-                    }
+        if flow == eRender
+            && (role == eConsole || role == eMultimedia)
+            && self.state.active.load(Ordering::Acquire)
+        {
+            self.state.dirty.store(true, Ordering::Release);
+            let target_raw = self.state.hwnd.load(Ordering::Acquire);
+            if target_raw != 0 && !self.state.post_pending.swap(true, Ordering::AcqRel) {
+                let target = HWND(target_raw as *mut std::ffi::c_void);
+                // SAFETY: `target` was stored from a valid HWND before shutdown clears `active`.
+                let res = unsafe {
+                    PostMessageW(Some(target), WM_APP_AUDIO_ENDPOINT_CHANGED, WPARAM(0), LPARAM(0))
+                };
+                if res.is_err() {
+                    self.state.post_pending.store(false, Ordering::Release);
                 }
             }
         }
@@ -126,6 +132,22 @@ pub struct AudioController {
     notify_state: Option<Arc<NotificationState>>,
 }
 
+impl fmt::Debug for AudioController {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AudioController")
+            .field("notify_hwnd", &self.notify_hwnd)
+            .field("initialized", &self.initialized)
+            .field("has_enumerator", &self.enumerator.is_some())
+            .field("has_endpoint", &self.endpoint.is_some())
+            .field("has_notify_client", &self.notify_client.is_some())
+            .finish()
+    }
+}
+
+// Note: `AudioController` holds STA COM interfaces and an `HWND`, so it is intentionally
+// not `Send` and cannot directly implement `luma_core::types::VolumeControl: Send`.
+// Callers needing the pure domain result type can use `get_volume` / `adjust_volume`.
+
 impl Drop for AudioController {
     fn drop(&mut self) {
         self.shutdown();
@@ -141,6 +163,7 @@ impl AudioController {
         self.shutdown();
         self.notify_hwnd = notify_hwnd;
 
+        // SAFETY: COM is initialized by the host thread; CoCreateInstance creates MMDeviceEnumerator.
         let enumerator: IMMDeviceEnumerator =
             match unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) } {
                 Ok(e) => e,
@@ -153,6 +176,7 @@ impl AudioController {
         }
         .into();
 
+        // SAFETY: `client` is a valid COM object implementing IMMNotificationClient.
         if unsafe { enumerator.RegisterEndpointNotificationCallback(&client) }.is_ok() {
             self.notify_client = Some(client);
             self.notify_state = Some(state);
@@ -172,10 +196,11 @@ impl AudioController {
         if let Some(state) = self.notify_state.take() {
             state.deactivate();
         }
-        if let Some(client) = self.notify_client.take() {
-            if let Some(ref enumerator) = self.enumerator {
-                let _ = unsafe { enumerator.UnregisterEndpointNotificationCallback(&client) };
-            }
+        if let Some(client) = self.notify_client.take()
+            && let Some(ref enumerator) = self.enumerator
+        {
+            // SAFETY: `client` was previously registered with this `enumerator`.
+            let _ = unsafe { enumerator.UnregisterEndpointNotificationCallback(&client) };
         }
         self.enumerator = None;
         self.notify_hwnd = HWND::default();
@@ -190,10 +215,12 @@ impl AudioController {
             return false;
         };
 
+        // SAFETY: `enumerator` is a valid COM IMMDeviceEnumerator pointer.
         let Ok(device) = (unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eConsole) }) else {
             return false;
         };
 
+        // SAFETY: Activating IAudioEndpointVolume on a valid default audio render endpoint.
         match unsafe { device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) } {
             Ok(ep) => {
                 self.endpoint = Some(ep);
@@ -211,6 +238,34 @@ impl AudioController {
             return;
         }
         self.rebind_endpoint();
+    }
+
+    pub fn get_volume(&mut self) -> Result<VolumeState, CoreError> {
+        let res = self.get_volume_state();
+        if res.ok {
+            Ok(VolumeState {
+                percent: Percent::new_clamped(res.volume_percent),
+                muted: res.muted,
+            })
+        } else {
+            Err(CoreError::Audio("failed to read master volume".into()))
+        }
+    }
+
+    pub fn adjust_volume(
+        &mut self,
+        delta: i32,
+        unmute_if_raising: bool,
+    ) -> Result<VolumeState, CoreError> {
+        let res = self.adjust_volume_by_delta(delta, unmute_if_raising);
+        if res.ok {
+            Ok(VolumeState {
+                percent: Percent::new_clamped(res.volume_percent),
+                muted: res.muted,
+            })
+        } else {
+            Err(CoreError::Audio("failed to adjust master volume".into()))
+        }
     }
 
     pub fn get_volume_state(&mut self) -> AudioVolumeResult {
@@ -239,6 +294,7 @@ impl AudioController {
                 return AudioVolumeResult::default();
             };
 
+            // SAFETY: `endpoint` is a valid COM IAudioEndpointVolume pointer.
             let scalar = match unsafe { endpoint.GetMasterVolumeLevelScalar() } {
                 Ok(v) => v,
                 Err(err) => {
@@ -252,6 +308,7 @@ impl AudioController {
                 }
             };
 
+            // SAFETY: `endpoint` is a valid COM IAudioEndpointVolume pointer.
             let mut is_muted = match unsafe { endpoint.GetMute() } {
                 Ok(m) => m.as_bool(),
                 Err(err) => {
@@ -269,6 +326,7 @@ impl AudioController {
             let new_pct = (current_pct + delta_percent).clamp(0, 100);
 
             if delta_percent > 0 && unmute_on_increase && is_muted {
+                // SAFETY: `endpoint` is valid; null event context GUID is permitted by Win32.
                 if let Err(err) = unsafe { endpoint.SetMute(false, std::ptr::null()) } {
                     if attempt == 0
                         && is_endpoint_transient_error(err.code())
@@ -284,6 +342,7 @@ impl AudioController {
             if delta_percent != 0 && new_pct != current_pct {
                 let new_scalar = (new_pct as f32) / 100.0_f32;
                 if let Err(err) =
+                    // SAFETY: `endpoint` is valid; `new_scalar` is in `0.0..=1.0`; null context GUID is permitted.
                     unsafe { endpoint.SetMasterVolumeLevelScalar(new_scalar, std::ptr::null()) }
                 {
                     if attempt == 0
@@ -333,15 +392,18 @@ mod tests {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> windows::Win32::Foundation::LRESULT {
+        // SAFETY: Forwarding unhandled window messages to DefWindowProcW.
         unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
     }
 
     /// Port of audio part of `TestAudioControllerAndOsdSmoke` from `tests/test_main.cpp`.
     #[test]
     fn test_audio_controller_smoke() {
+        // SAFETY: Initializing COM STA for the duration of this test.
         let com_hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         let com_ok = com_hr.is_ok();
 
+        // SAFETY: Getting the current module handle (None) never fails inside a running test binary.
         let h_inst = unsafe { GetModuleHandleW(None).unwrap() };
         let class_name = w!("LumaTray_TestAudioHost_Rs");
         let wc = WNDCLASSEXW {
@@ -351,8 +413,10 @@ mod tests {
             lpszClassName: class_name,
             ..Default::default()
         };
+        // SAFETY: `wc` is valid with static class name and extern "system" wndproc.
         unsafe { RegisterClassExW(&wc) };
 
+        // SAFETY: Creating a message-only window with the registered class.
         let hwnd = unsafe {
             CreateWindowExW(
                 WINDOW_EX_STYLE(0),
@@ -390,6 +454,7 @@ mod tests {
         assert!(!audio.is_initialized());
         assert!(!audio.has_endpoint());
 
+        // SAFETY: Cleaning up the test window, class, and COM apartment created above.
         unsafe {
             let _ = DestroyWindow(hwnd);
             let _ = UnregisterClassW(class_name, Some(h_inst.into()));
