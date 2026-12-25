@@ -728,26 +728,32 @@ impl HidListener {
     }
 
     pub fn handle_raw_input(&mut self, lparam: LPARAM, now_ms: u64) -> bool {
-        let mut stack_buf = [0u8; 128];
-        let mut heap_buf: Vec<u8> = Vec::new();
+        #[repr(C, align(8))]
+        struct AlignedStackBuf([u8; 128]);
+        const _: () = assert!(std::mem::align_of::<RAWINPUT>() <= std::mem::align_of::<AlignedStackBuf>());
+
+        let mut stack_buf = AlignedStackBuf([0u8; 128]);
+        let mut heap_buf: Vec<u64> = Vec::new();
         let h_raw = HRAWINPUT(lparam.0 as *mut c_void);
 
-        let mut size = stack_buf.len() as u32;
+        let mut size = stack_buf.0.len() as u32;
         let copied = unsafe {
             GetRawInputData(
                 h_raw,
                 RID_INPUT,
-                Some(stack_buf.as_mut_ptr() as *mut c_void),
+                Some(stack_buf.0.as_mut_ptr() as *mut c_void),
                 &mut size,
                 size_of::<RAWINPUTHEADER>() as u32,
             )
         };
 
-        let buf_slice: &[u8] = if copied != u32::MAX {
-            if (copied as usize) < size_of::<RAWINPUTHEADER>() {
+        let buf_slice: &mut [u8] = if copied != u32::MAX {
+            if (copied as usize) < size_of::<RAWINPUTHEADER>()
+                || (copied as usize) > stack_buf.0.len()
+            {
                 return false;
             }
-            &stack_buf[..copied as usize]
+            &mut stack_buf.0[..copied as usize]
         } else {
             if unsafe { GetLastError() } != ERROR_INSUFFICIENT_BUFFER {
                 return false;
@@ -766,7 +772,8 @@ impl HidListener {
             {
                 return false;
             }
-            heap_buf.resize(required_size as usize, 0);
+            let words = (required_size as usize).div_ceil(size_of::<u64>());
+            heap_buf.resize(words, 0);
             let got = unsafe {
                 GetRawInputData(
                     h_raw,
@@ -776,43 +783,63 @@ impl HidListener {
                     size_of::<RAWINPUTHEADER>() as u32,
                 )
             };
-            if got != required_size {
+            if got != required_size || (got as usize) > heap_buf.len() * size_of::<u64>() {
                 return false;
             }
-            &heap_buf[..got as usize]
+            unsafe {
+                std::slice::from_raw_parts_mut(heap_buf.as_mut_ptr() as *mut u8, got as usize)
+            }
         };
 
-        let raw = unsafe { &*(buf_slice.as_ptr() as *const RAWINPUT) };
-        if raw.header.dwType != RIM_TYPEHID.0 {
+        if buf_slice.len() < size_of::<RAWINPUT>() {
             return false;
         }
+        let buf_base = buf_slice.as_ptr() as usize;
+        let (dw_type, h_device, count, report_size, raw_data_offset) = {
+            let raw = unsafe { &*(buf_slice.as_ptr() as *const RAWINPUT) };
+            let hid = unsafe { &raw.data.hid };
+            let offset = (hid.bRawData.as_ptr() as usize).saturating_sub(buf_base);
+            (
+                raw.header.dwType,
+                raw.header.hDevice,
+                hid.dwCount,
+                hid.dwSizeHid,
+                offset,
+            )
+        };
 
-        let h_device = raw.header.hDevice;
+        if dw_type != RIM_TYPEHID.0 || report_size == 0 {
+            return false;
+        }
         if self.get_or_cache_device(h_device).is_none() {
             return false;
         }
 
-        let hid = unsafe { &raw.data.hid };
-        let count = hid.dwCount;
-        let report_size = hid.dwSizeHid;
-        if report_size == 0 {
-            return false;
-        }
-        let raw_data_ptr = hid.bRawData.as_ptr();
-
         let key = h_device.0 as isize;
         let mut handled = false;
+        let report_len = report_size as usize;
 
         for i in 0..count {
-            let rep_ptr =
-                unsafe { raw_data_ptr.add((i as usize) * (report_size as usize)) as *mut u8 };
+            let Some(rel_off) = (i as usize).checked_mul(report_len) else {
+                break;
+            };
+            let Some(start) = raw_data_offset.checked_add(rel_off) else {
+                break;
+            };
+            let Some(end) = start.checked_add(report_len) else {
+                break;
+            };
+            if end > buf_slice.len() {
+                break;
+            }
+            let report_bytes = &mut buf_slice[start..end];
 
             let (rep_id, vendor_id, product_id, device_name, report_has_buttons, mut rep_events) = {
                 let Some(cached) = self.device_cache.get_mut(&key) else {
                     break;
                 };
                 let rep_id = if cached.uses_report_ids {
-                    unsafe { *rep_ptr }
+                    report_bytes[0]
                 } else {
                     0
                 };
@@ -842,8 +869,6 @@ impl HidListener {
                 if max_usages > 0 {
                     let mut usages = vec![USAGE_AND_PAGE::default(); max_usages as usize];
                     let mut num_usages = max_usages;
-                    let report_bytes =
-                        unsafe { std::slice::from_raw_parts_mut(rep_ptr, report_size as usize) };
                     let st = unsafe {
                         HidP_GetUsagesEx(
                             HidP_Input,
@@ -872,8 +897,6 @@ impl HidListener {
 
                 // 2. Read Value usages (rotary encoders, dials, sliders)
                 if !cached.value_caps.is_empty() {
-                    let report_bytes =
-                        unsafe { std::slice::from_raw_parts_mut(rep_ptr, report_size as usize) };
                     for vc in &cached.value_caps {
                         if vc.IsRange != 0 {
                             continue;
