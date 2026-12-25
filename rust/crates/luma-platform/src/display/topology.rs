@@ -14,16 +14,20 @@ use windows::Win32::Devices::Display::{
     DISPLAYCONFIG_SOURCE_DEVICE_NAME, DISPLAYCONFIG_TARGET_DEVICE_NAME,
     DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY, QDC_ONLY_ACTIVE_PATHS,
 };
-use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, LPARAM, LUID, RECT};
+use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, HWND, LPARAM, LUID, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, DISPLAY_DEVICEW,
     DISPLAY_DEVICE_ATTACHED_TO_DESKTOP, DISPLAY_DEVICE_MIRRORING_DRIVER, HDC, HMONITOR,
     MONITORINFOEXW,
 };
+use windows::Win32::UI::WindowsAndMessaging::{IsWindow, PostMessageW};
+
+use crate::msg::WM_APP_MONITORS_UPDATED;
+use crate::wide::from_wide_null;
 
 const EDD_GET_DEVICE_INTERFACE_NAME: u32 = 0x0000_0001;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct DisplayTargetInfo {
     pub id: String,
     pub friendly_name: String,
@@ -37,23 +41,9 @@ pub struct DisplayTargetInfo {
     pub is_internal: bool,
 }
 
-impl Default for DisplayTargetInfo {
-    fn default() -> Self {
-        Self {
-            id: String::new(),
-            friendly_name: String::new(),
-            gdi_device_name: String::new(),
-            device_path: String::new(),
-            device_key: String::new(),
-            h_monitor: HMONITOR::default(),
-            adapter_id: LUID::default(),
-            target_id: 0,
-            is_internal: false,
-        }
-    }
-}
-
+// SAFETY: `HMONITOR` is an opaque Win32 handle safe to send between threads when used as an identifier.
 unsafe impl Send for DisplayTargetInfo {}
+// SAFETY: `HMONITOR` is an opaque Win32 handle safe to share between threads when used as an identifier.
 unsafe impl Sync for DisplayTargetInfo {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -65,8 +55,21 @@ pub struct DisplayDeviceEntry {
 }
 
 pub(crate) fn wide_buf_to_string(buf: &[u16]) -> String {
-    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-    String::from_utf16_lossy(&buf[..len])
+    from_wide_null(buf)
+}
+
+/// Post `WM_APP_MONITORS_UPDATED` to `hwnd` if it is a non-null, live window handle.
+pub fn post_monitors_updated(hwnd: HWND) {
+    if hwnd.0.is_null() {
+        return;
+    }
+    // SAFETY: `IsWindow` safely validates whether `hwnd` still refers to a live window before posting.
+    if unsafe { IsWindow(Some(hwnd)).as_bool() } {
+        // SAFETY: `WM_APP_MONITORS_UPDATED` has zero pointer payload and `hwnd` was just validated.
+        unsafe {
+            let _ = PostMessageW(Some(hwnd), WM_APP_MONITORS_UPDATED, WPARAM(0), LPARAM(0));
+        }
+    }
 }
 
 struct EnumMonEntry {
@@ -80,10 +83,12 @@ unsafe extern "system" fn enum_monitors_proc(
     _lprc: *mut RECT,
     l_param: LPARAM,
 ) -> BOOL {
-    let list = &mut *(l_param.0 as *mut Vec<EnumMonEntry>);
+    // SAFETY: `enumerate_active_displays` passes a valid `&mut Vec<EnumMonEntry>` for the duration of `EnumDisplayMonitors`.
+    let list = unsafe { &mut *(l_param.0 as *mut Vec<EnumMonEntry>) };
     let mut mi = MONITORINFOEXW::default();
     mi.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
-    if GetMonitorInfoW(h_mon, &mut mi.monitorInfo).as_bool() {
+    // SAFETY: `mi.monitorInfo.cbSize` is initialized to `size_of::<MONITORINFOEXW>()`.
+    if unsafe { GetMonitorInfoW(h_mon, &mut mi.monitorInfo) }.as_bool() {
         list.push(EnumMonEntry {
             h_monitor: h_mon,
             gdi_name: wide_buf_to_string(&mi.szDevice),
@@ -92,11 +97,13 @@ unsafe extern "system" fn enum_monitors_proc(
     BOOL::from(true)
 }
 
+#[derive(Debug)]
 pub struct DisplayTopology;
 
 impl DisplayTopology {
     pub fn enumerate_active_displays() -> Vec<DisplayTargetInfo> {
         let mut hmons: Vec<EnumMonEntry> = Vec::new();
+        // SAFETY: `hmons` outlives the synchronous `EnumDisplayMonitors` callback invocation.
         unsafe {
             let _ = EnumDisplayMonitors(
                 None,
@@ -118,6 +125,7 @@ impl DisplayTopology {
         for _attempt in 0..4 {
             let mut num_paths: u32 = 0;
             let mut num_modes: u32 = 0;
+            // SAFETY: Valid output pointers for `GetDisplayConfigBufferSizes`.
             rc = unsafe {
                 GetDisplayConfigBufferSizes(
                     QDC_ONLY_ACTIVE_PATHS,
@@ -130,6 +138,7 @@ impl DisplayTopology {
             }
             paths.resize(num_paths as usize, DISPLAYCONFIG_PATH_INFO::default());
             modes.resize(num_modes as usize, DISPLAYCONFIG_MODE_INFO::default());
+            // SAFETY: `paths` and `modes` are sized to at least `num_paths` and `num_modes`.
             rc = unsafe {
                 QueryDisplayConfig(
                     QDC_ONLY_ACTIVE_PATHS,
@@ -160,6 +169,7 @@ impl DisplayTopology {
                 source_name.header.adapterId = path.sourceInfo.adapterId;
                 source_name.header.id = path.sourceInfo.id;
 
+                // SAFETY: `source_name.header.size` and `r#type` match `DISPLAYCONFIG_SOURCE_DEVICE_NAME`.
                 let gdi_name = if unsafe { DisplayConfigGetDeviceInfo(&mut source_name.header) }
                     == ERROR_SUCCESS.0 as i32
                 {
@@ -182,6 +192,7 @@ impl DisplayTopology {
                 let mut is_internal =
                     Self::is_internal_output_technology(path.targetInfo.outputTechnology);
 
+                // SAFETY: `target_name.header.size` and `r#type` match `DISPLAYCONFIG_TARGET_DEVICE_NAME`.
                 if unsafe { DisplayConfigGetDeviceInfo(&mut target_name.header) }
                     == ERROR_SUCCESS.0 as i32
                 {
@@ -259,6 +270,7 @@ impl DisplayTopology {
         };
 
         let mut adapter_idx: u32 = 0;
+        // SAFETY: `adapter_dev.cb` is initialized to `size_of::<DISPLAY_DEVICEW>()`.
         while unsafe { EnumDisplayDevicesW(None, adapter_idx, &mut adapter_dev, 0) }.as_bool() {
             let mut disp_idx: u32 = 0;
             loop {
@@ -266,6 +278,8 @@ impl DisplayTopology {
                     cb: size_of::<DISPLAY_DEVICEW>() as u32,
                     ..Default::default()
                 };
+                // SAFETY: `adapter_dev.DeviceName` is a null-terminated UTF-16 buffer populated by `EnumDisplayDevicesW`,
+                // and `display_dev.cb` is initialized to `size_of::<DISPLAY_DEVICEW>()`.
                 let ok = unsafe {
                     EnumDisplayDevicesW(
                         PCWSTR(adapter_dev.DeviceName.as_ptr()),
@@ -323,28 +337,11 @@ impl DisplayTopology {
     }
 
     pub fn normalize_device_key(device_path_or_id: &str) -> String {
-        if device_path_or_id.is_empty() {
-            return String::new();
-        }
-        let mut key = device_path_or_id.to_lowercase();
-        if let Some(pos) = key.find("#{") {
-            key.truncate(pos);
-        }
-        key
+        luma_core::display::rules::normalize_device_key(device_path_or_id)
     }
 
     pub fn extract_model_id(device_path_or_key: &str) -> String {
-        let Some(first_hash) = device_path_or_key.find('#') else {
-            return String::new();
-        };
-        let rest = &device_path_or_key[first_hash + 1..];
-        let Some(rel_second_hash) = rest.find('#') else {
-            return String::new();
-        };
-        if rel_second_hash == 0 {
-            return String::new();
-        }
-        rest[..rel_second_hash].to_uppercase()
+        luma_core::display::rules::extract_model_id(device_path_or_key)
     }
 }
 

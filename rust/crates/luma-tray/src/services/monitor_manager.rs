@@ -1,4 +1,3 @@
-#![allow(unsafe_code)]
 //! Background worker thread managing display enumeration and brightness writes.
 //! Mirror of `src/display/monitor_manager.h` and `src/display/monitor_manager.cpp`.
 
@@ -8,15 +7,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::HWND;
 use luma_platform::com::{ComInitGuard, init_com_security_default};
-use windows::Win32::UI::WindowsAndMessaging::{IsWindow, PostMessageW};
 
 use luma_platform::sync_engine::BrightnessWriteOp;
-use luma_platform::types::{clamp_brightness, BackendType, MonitorInfo, WM_APP_MONITORS_UPDATED};
+use luma_platform::types::{clamp_brightness, BackendType, MonitorInfo};
 use luma_core::display::coalescing_queue::{BrightnessCommand, CoalescingQueue};
 use luma_platform::display::ddcci::DdcCiBackend;
-use luma_platform::display::topology::DisplayTopology;
+use luma_platform::display::topology::{DisplayTopology, post_monitors_updated};
 use luma_platform::display::hdr::HdrSdrBackend;
 use luma_platform::display::wmi::WmiBackend;
 
@@ -37,13 +35,14 @@ impl Default for PendingWriteState {
 
 pub type WriteFnForTest = Box<dyn FnMut(&MonitorInfo, i32) -> bool + Send>;
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct SharedState {
     monitors_snapshot: Vec<MonitorInfo>,
     pending_writes: HashMap<String, PendingWriteState>,
     next_write_seq: u64,
 }
 
+#[derive(Debug)]
 pub struct MonitorManager {
     queue: Arc<CoalescingQueue>,
     shared: Arc<Mutex<SharedState>>,
@@ -222,18 +221,8 @@ fn worker_loop(
             }
         }
 
-        if (refresh || write_reverted)
-            && !notify_hwnd.0.is_null()
-            && unsafe { IsWindow(Some(notify_hwnd)).as_bool() }
-        {
-            unsafe {
-                let _ = PostMessageW(
-                    Some(notify_hwnd),
-                    WM_APP_MONITORS_UPDATED,
-                    WPARAM(0),
-                    LPARAM(0),
-                );
-            }
+        if refresh || write_reverted {
+            post_monitors_updated(notify_hwnd);
         }
     }
 
@@ -413,11 +402,14 @@ fn perform_write(
 }
 
 #[cfg(test)]
+#[allow(unsafe_code)]
 mod tests {
     use super::*;
+    use luma_platform::types::WM_APP_MONITORS_UPDATED;
     use std::mem::size_of;
     use std::time::{Duration, Instant};
     use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, PeekMessageW,
@@ -463,10 +455,12 @@ mod tests {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> windows::Win32::Foundation::LRESULT {
-        DefWindowProcW(hwnd, msg, wparam, lparam)
+        // SAFETY: Forwarding unhandled messages directly to `DefWindowProcW`.
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
     }
 
     fn create_test_host_window(class_name: PCWSTR) -> (windows::Win32::Foundation::HMODULE, HWND) {
+        // SAFETY: Creates a message-only host window for tests; caller destroys it and unregisters the class.
         unsafe {
             let h_inst = GetModuleHandleW(None).unwrap();
             let wc = WNDCLASSEXW {
@@ -499,6 +493,7 @@ mod tests {
     fn wait_for_update_msg(hwnd: HWND, timeout_ms: u64) -> bool {
         let deadline = Instant::now() + Duration::from_millis(timeout_ms);
         while Instant::now() < deadline {
+            // SAFETY: Pumps messages on the creating thread for the live test window `hwnd`.
             unsafe {
                 let mut msg = MSG::default();
                 while PeekMessageW(&mut msg, Some(hwnd), 0, 0, PM_REMOVE).as_bool() {
@@ -531,6 +526,7 @@ mod tests {
         }
 
         mgr.stop();
+        // SAFETY: Window and class were created by `create_test_host_window` on this thread.
         unsafe {
             let _ = DestroyWindow(hwnd);
             let _ = UnregisterClassW(class_name, Some(h_inst.into()));
@@ -649,6 +645,7 @@ mod tests {
             mgr.stop();
         }
 
+        // SAFETY: Window and class were created by `create_test_host_window` on this thread.
         unsafe {
             let _ = DestroyWindow(hwnd);
             let _ = UnregisterClassW(class_name, Some(h_inst.into()));

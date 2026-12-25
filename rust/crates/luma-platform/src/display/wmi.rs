@@ -10,6 +10,10 @@ use windows::Win32::System::Com::{
     RPC_C_IMP_LEVEL_IMPERSONATE,
 };
 
+use crate::com::BstrGuard;
+use crate::types::{BackendType, Percent, clamp_brightness};
+use luma_core::CoreError;
+
 const RPC_C_AUTHN_WINNT: u32 = 10;
 const RPC_C_AUTHZ_NONE: u32 = 0;
 use windows::Win32::System::Ole::{
@@ -24,8 +28,6 @@ use windows::Win32::System::Wmi::{
     IEnumWbemClassObject, IWbemClassObject, IWbemLocator, IWbemServices, WbemLocator,
     WBEM_FLAG_FORWARD_ONLY, WBEM_FLAG_RETURN_IMMEDIATELY, WBEM_INFINITE,
 };
-
-use crate::types::clamp_brightness;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WmiMonitorEntry {
@@ -48,37 +50,8 @@ pub struct WmiMonitorNameEntry {
     pub friendly_name: String,
 }
 
-fn normalize_pnp_segment(raw: &str, strip_wmi_instance_suffix: bool) -> String {
-    let mut s: String = raw
-        .chars()
-        .map(|ch| {
-            let mapped = if ch == '#' { '\\' } else { ch };
-            mapped.to_lowercase().next().unwrap_or(mapped)
-        })
-        .collect();
-
-    if let Some(rest) = s.strip_prefix(r"\\?\") {
-        s = rest.to_string();
-    }
-    if let Some(brace_pos) = s.find(r"\{") {
-        s.truncate(brace_pos);
-    }
-    while s.ends_with('\\') {
-        s.pop();
-    }
-    // Strip trailing _0 suffix from WMI InstanceName only (never from DisplayConfig devicePath)
-    if strip_wmi_instance_suffix {
-        if let Some(under_pos) = s.rfind('_') {
-            let suffix = &s[under_pos + 1..];
-            if !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit()) {
-                s.truncate(under_pos);
-            }
-        }
-    }
-    s
-}
-
 fn variant_to_brightness(v: &VARIANT) -> i32 {
+    // SAFETY: Reading `vt` and the union member matching `vt` from an initialized `VARIANT`.
     unsafe {
         let inner = &v.Anonymous.Anonymous;
         match inner.vt {
@@ -94,10 +67,11 @@ fn variant_to_brightness(v: &VARIANT) -> i32 {
 }
 
 fn variant_to_string(v: &VARIANT) -> Option<String> {
+    // SAFETY: Reading `bstrVal` only when `vt == VT_BSTR` and non-empty.
     unsafe {
         let inner = &v.Anonymous.Anonymous;
         if inner.vt == VT_BSTR && !inner.Anonymous.bstrVal.is_empty() {
-            Some(String::from_utf16_lossy(&*inner.Anonymous.bstrVal))
+            Some(String::from_utf16_lossy(&inner.Anonymous.bstrVal))
         } else {
             None
         }
@@ -105,13 +79,14 @@ fn variant_to_string(v: &VARIANT) -> Option<String> {
 }
 
 fn variant_is_false_bool(v: &VARIANT) -> bool {
+    // SAFETY: Reading `boolVal` only when `vt == VT_BOOL`.
     unsafe {
         let inner = &v.Anonymous.Anonymous;
         inner.vt == VT_BOOL && !inner.Anonymous.boolVal.as_bool()
     }
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct WmiBackend {
     services: Option<IWbemServices>,
 }
@@ -126,20 +101,31 @@ impl WmiBackend {
             return true;
         }
 
+        // SAFETY: Standard COM activation of in-proc `WbemLocator` on a COM-initialized thread.
         let locator: IWbemLocator =
             match unsafe { CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER) } {
                 Ok(loc) => loc,
                 Err(_) => return false,
             };
 
-        let ns = BSTR::from(r"ROOT\WMI");
+        let ns = BstrGuard::new(r"ROOT\WMI");
+        // SAFETY: `locator` is a valid `IWbemLocator` and `ns` is a valid `BSTR`.
         let services = match unsafe {
-            locator.ConnectServer(&ns, &BSTR::new(), &BSTR::new(), &BSTR::new(), 0, &BSTR::new(), None)
+            locator.ConnectServer(
+                ns.as_bstr(),
+                &BSTR::new(),
+                &BSTR::new(),
+                &BSTR::new(),
+                0,
+                &BSTR::new(),
+                None,
+            )
         } {
             Ok(svc) => svc,
             Err(_) => return false,
         };
 
+        // SAFETY: `services` is a valid `IWbemServices` proxy interface.
         let hr = unsafe {
             CoSetProxyBlanket(
                 &services,
@@ -173,13 +159,15 @@ impl WmiBackend {
             return entries;
         };
 
-        let wql = BSTR::from("WQL");
-        let query =
-            BSTR::from("SELECT InstanceName, CurrentBrightness, Active FROM WmiMonitorBrightness");
+        let wql = BstrGuard::new("WQL");
+        let query = BstrGuard::new(
+            "SELECT InstanceName, CurrentBrightness, Active FROM WmiMonitorBrightness",
+        );
+        // SAFETY: `services` is connected and both `BSTR` arguments are valid for the call.
         let enumerator: IEnumWbemClassObject = match unsafe {
             services.ExecQuery(
-                &wql,
-                &query,
+                wql.as_bstr(),
+                query.as_bstr(),
                 WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
                 None,
             )
@@ -194,6 +182,7 @@ impl WmiBackend {
         loop {
             let mut objs: [Option<IWbemClassObject>; 1] = [None];
             let mut returned: u32 = 0;
+            // SAFETY: Valid output buffer for one `IWbemClassObject` and count pointer.
             let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut objs, &mut returned) };
             if hr.is_err() || returned == 0 {
                 break;
@@ -203,6 +192,7 @@ impl WmiBackend {
             };
 
             let mut v_active = VARIANT::default();
+            // SAFETY: `obj` is a valid WMI class object and `v_active` is an initialized `VARIANT`.
             if unsafe { obj.Get(w!("Active"), 0, &mut v_active, None, None) }.is_ok()
                 && variant_is_false_bool(&v_active)
             {
@@ -210,6 +200,7 @@ impl WmiBackend {
             }
 
             let mut v_name = VARIANT::default();
+            // SAFETY: `obj` is a valid WMI class object and `v_name` is an initialized `VARIANT`.
             if unsafe { obj.Get(w!("InstanceName"), 0, &mut v_name, None, None) }.is_err() {
                 continue;
             }
@@ -219,6 +210,7 @@ impl WmiBackend {
 
             let mut v_bright = VARIANT::default();
             let mut pct = 50;
+            // SAFETY: `obj` is a valid WMI class object and `v_bright` is an initialized `VARIANT`.
             if unsafe { obj.Get(w!("CurrentBrightness"), 0, &mut v_bright, None, None) }.is_ok() {
                 let parsed = variant_to_brightness(&v_bright);
                 if parsed >= 0 {
@@ -244,12 +236,13 @@ impl WmiBackend {
             return entries;
         };
 
-        let wql = BSTR::from("WQL");
-        let query = BSTR::from("SELECT InstanceName, UserFriendlyName FROM WmiMonitorID");
+        let wql = BstrGuard::new("WQL");
+        let query = BstrGuard::new("SELECT InstanceName, UserFriendlyName FROM WmiMonitorID");
+        // SAFETY: `services` is connected and both `BSTR` arguments are valid for the call.
         let enumerator: IEnumWbemClassObject = match unsafe {
             services.ExecQuery(
-                &wql,
-                &query,
+                wql.as_bstr(),
+                query.as_bstr(),
                 WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
                 None,
             )
@@ -261,6 +254,7 @@ impl WmiBackend {
         loop {
             let mut objs: [Option<IWbemClassObject>; 1] = [None];
             let mut returned: u32 = 0;
+            // SAFETY: Valid output buffer for one `IWbemClassObject` and count pointer.
             let hr = unsafe { enumerator.Next(2000, &mut objs, &mut returned) };
             if hr.is_err() || returned == 0 {
                 break;
@@ -270,6 +264,7 @@ impl WmiBackend {
             };
 
             let mut v_inst = VARIANT::default();
+            // SAFETY: `obj` is a valid WMI class object and `v_inst` is an initialized `VARIANT`.
             if unsafe { obj.Get(w!("InstanceName"), 0, &mut v_inst, None, None) }.is_err() {
                 continue;
             }
@@ -278,6 +273,7 @@ impl WmiBackend {
             };
 
             let mut v_friendly = VARIANT::default();
+            // SAFETY: `obj` is a valid WMI class object and `v_friendly` is an initialized `VARIANT`.
             if unsafe { obj.Get(w!("UserFriendlyName"), 0, &mut v_friendly, None, None) }.is_ok() {
                 let name = Self::decode_uint16_safearray(&v_friendly);
                 if !name.is_empty() {
@@ -313,13 +309,14 @@ impl WmiBackend {
                 return false;
             };
 
-            let wql = BSTR::from("WQL");
+            let wql = BstrGuard::new("WQL");
             let query =
-                BSTR::from("SELECT InstanceName, __PATH FROM WmiMonitorBrightnessMethods");
+                BstrGuard::new("SELECT InstanceName, __PATH FROM WmiMonitorBrightnessMethods");
+            // SAFETY: `services` is connected and both `BSTR` arguments are valid for the call.
             let enumerator: IEnumWbemClassObject = match unsafe {
                 services.ExecQuery(
-                    &wql,
-                    &query,
+                    wql.as_bstr(),
+                    query.as_bstr(),
                     WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
                     None,
                 )
@@ -335,6 +332,7 @@ impl WmiBackend {
             loop {
                 let mut objs: [Option<IWbemClassObject>; 1] = [None];
                 let mut returned: u32 = 0;
+                // SAFETY: Valid output buffer for one `IWbemClassObject` and count pointer.
                 let hr = unsafe { enumerator.Next(WBEM_INFINITE, &mut objs, &mut returned) };
                 if hr.is_err() || returned == 0 {
                     break;
@@ -344,6 +342,7 @@ impl WmiBackend {
                 };
 
                 let mut v_name = VARIANT::default();
+                // SAFETY: `obj` is a valid WMI class object and `v_name` is an initialized `VARIANT`.
                 if unsafe { obj.Get(w!("InstanceName"), 0, &mut v_name, None, None) }.is_err() {
                     continue;
                 }
@@ -352,10 +351,11 @@ impl WmiBackend {
                 };
                 if name == instance_name {
                     let mut v_path = VARIANT::default();
-                    if unsafe { obj.Get(w!("__PATH"), 0, &mut v_path, None, None) }.is_ok() {
-                        if let Some(p) = variant_to_string(&v_path) {
-                            target_path = p;
-                        }
+                    // SAFETY: `obj` is a valid WMI class object and `v_path` is an initialized `VARIANT`.
+                    if unsafe { obj.Get(w!("__PATH"), 0, &mut v_path, None, None) }.is_ok()
+                        && let Some(p) = variant_to_string(&v_path)
+                    {
+                        target_path = p;
                     }
                     break;
                 }
@@ -365,10 +365,13 @@ impl WmiBackend {
                 return false;
             }
 
-            let cls_name = BSTR::from("WmiMonitorBrightnessMethods");
+            let cls_name = BstrGuard::new("WmiMonitorBrightnessMethods");
             let mut cls: Option<IWbemClassObject> = None;
-            if unsafe { services.GetObject(&cls_name, Default::default(), None, Some(&mut cls), None) }
-                .is_err()
+            // SAFETY: `services` is connected and `cls_name` is a valid `BSTR`.
+            if unsafe {
+                services.GetObject(cls_name.as_bstr(), Default::default(), None, Some(&mut cls), None)
+            }
+            .is_err()
             {
                 self.reset();
                 continue;
@@ -379,8 +382,11 @@ impl WmiBackend {
             };
 
             let mut in_params_def: Option<IWbemClassObject> = None;
-            if unsafe { cls.GetMethod(w!("WmiSetBrightness"), 0, &mut in_params_def, std::ptr::null_mut()) }
-                .is_err()
+            // SAFETY: `cls` is a valid WMI class definition object.
+            if unsafe {
+                cls.GetMethod(w!("WmiSetBrightness"), 0, &mut in_params_def, std::ptr::null_mut())
+            }
+            .is_err()
             {
                 return false;
             }
@@ -388,12 +394,14 @@ impl WmiBackend {
                 return false;
             };
 
+            // SAFETY: `in_params_def` is a valid WMI parameter class object.
             let in_inst = match unsafe { in_params_def.SpawnInstance(0) } {
                 Ok(inst) => inst,
                 Err(_) => return false,
             };
 
             let mut v_timeout = VARIANT::default();
+            // SAFETY: Setting `vt = VT_I4` and matching union field `lVal` on a freshly initialized `VARIANT`.
             unsafe {
                 (*v_timeout.Anonymous.Anonymous).vt = VT_I4;
                 (*v_timeout.Anonymous.Anonymous).Anonymous.lVal = 0;
@@ -401,16 +409,26 @@ impl WmiBackend {
             }
 
             let mut v_bright = VARIANT::default();
+            // SAFETY: Setting `vt = VT_UI1` and matching union field `bVal` on a freshly initialized `VARIANT`.
             unsafe {
                 (*v_bright.Anonymous.Anonymous).vt = VT_UI1;
                 (*v_bright.Anonymous.Anonymous).Anonymous.bVal = clamped as u8;
                 let _ = in_inst.Put(w!("Brightness"), 0, &v_bright, 0);
             }
 
-            let obj_path = BSTR::from(target_path.as_str());
-            let method_name = BSTR::from("WmiSetBrightness");
+            let obj_path = BstrGuard::new(target_path.as_str());
+            let method_name = BstrGuard::new("WmiSetBrightness");
+            // SAFETY: `services`, `obj_path`, `method_name`, and `in_inst` are all valid for the synchronous WMI call.
             let hr = unsafe {
-                services.ExecMethod(&obj_path, &method_name, Default::default(), None, &in_inst, None, None)
+                services.ExecMethod(
+                    obj_path.as_bstr(),
+                    method_name.as_bstr(),
+                    Default::default(),
+                    None,
+                    &in_inst,
+                    None,
+                    None,
+                )
             };
             if hr.is_ok() {
                 return true;
@@ -422,18 +440,12 @@ impl WmiBackend {
     }
 
     pub fn matches_device_path(wmi_instance_name: &str, device_path: &str) -> bool {
-        if wmi_instance_name.is_empty() || device_path.is_empty() {
-            return false;
-        }
-        let norm_wmi = normalize_pnp_segment(wmi_instance_name, true);
-        let norm_dev = normalize_pnp_segment(device_path, false);
-        if norm_wmi.is_empty() || norm_dev.is_empty() {
-            return false;
-        }
-        norm_wmi == norm_dev
+        luma_core::display::rules::matches_device_path(wmi_instance_name, device_path)
     }
 
     pub fn decode_uint16_safearray(v: &VARIANT) -> String {
+        // SAFETY: Checks `VT_ARRAY` and non-null `parray` before invoking `SafeArray*` APIs
+        // with element buffers matching the queried element vartype/size.
         unsafe {
             let inner = &v.Anonymous.Anonymous;
             if (inner.vt.0 & VT_ARRAY.0) == 0 {
@@ -531,6 +543,25 @@ impl WmiBackend {
             out
         }
     }
+    pub fn backend_type(&self) -> BackendType {
+        BackendType::Wmi
+    }
+
+    pub fn read_brightness(&mut self, monitor_id: &str) -> Result<Percent, CoreError> {
+        self.get_brightness(monitor_id)
+            .map(Percent::new_clamped)
+            .ok_or_else(|| CoreError::Backend(format!("WMI read failed for {monitor_id}")))
+    }
+
+    pub fn write_brightness(&mut self, monitor_id: &str, value: Percent) -> Result<(), CoreError> {
+        if self.set_brightness(monitor_id, value.as_i32()) {
+            Ok(())
+        } else {
+            Err(CoreError::Backend(format!(
+                "WMI write failed for {monitor_id}"
+            )))
+        }
+    }
 }
 
 #[cfg(test)]
@@ -543,6 +574,8 @@ mod tests {
     use windows::Win32::System::Variant::VariantClear;
 
     fn make_safearray_variant(vt: VARENUM, codes: &[i32]) -> VARIANT {
+        // SAFETY: Allocates a 1D `SAFEARRAY` of `vt`, populates elements matching `vt`,
+        // and transfers ownership into the returned `VARIANT`.
         unsafe {
             let bound = SAFEARRAYBOUND {
                 cElements: codes.len() as u32,
@@ -597,6 +630,7 @@ mod tests {
             ],
         );
         assert_eq!(WmiBackend::decode_uint16_safearray(&v_i4), "24B36XE");
+        // SAFETY: `v_i4` owns a valid `SAFEARRAY` allocated by `make_safearray_variant`.
         unsafe {
             let _ = VariantClear(&mut v_i4);
         }
@@ -607,6 +641,7 @@ mod tests {
             &['D' as i32, 'e' as i32, 'l' as i32, 'l' as i32, ' ' as i32, 0],
         );
         assert_eq!(WmiBackend::decode_uint16_safearray(&v_u16), "Dell");
+        // SAFETY: `v_u16` owns a valid `SAFEARRAY` allocated by `make_safearray_variant`.
         unsafe {
             let _ = VariantClear(&mut v_u16);
         }
@@ -616,6 +651,7 @@ mod tests {
         assert!(WmiBackend::decode_uint16_safearray(&v_empty).is_empty());
 
         // Live read-only EnumerateFriendlyNames sanity check
+        // SAFETY: `CoInitializeEx` paired with `CoUninitialize` only when `hr.is_ok()`.
         unsafe {
             let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
             let mut wmi = WmiBackend::new();

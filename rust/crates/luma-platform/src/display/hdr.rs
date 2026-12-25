@@ -12,7 +12,7 @@ use windows::Win32::Devices::Display::{
 };
 use windows::Win32::Foundation::{ERROR_SUCCESS, LUID};
 
-use crate::types::clamp_brightness;
+use luma_core::display::rules::{hdr_nits_to_percent, hdr_percent_to_nits};
 
 const DEVICE_INFO_GET_ADVANCED_COLOR_INFO_2: i32 = 15;
 const DEVICE_INFO_SET_SDR_WHITE_LEVEL: i32 = 0xFFFFFFEEu32 as i32;
@@ -36,7 +36,7 @@ struct SetSdrWhiteLevelPacket {
 }
 
 fn apply_sdr_white_nits(adapter_id: LUID, target_id: u32, nits: i32) -> i32 {
-    let mut pkt = SetSdrWhiteLevelPacket {
+    let pkt = SetSdrWhiteLevelPacket {
         header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
             r#type: DISPLAYCONFIG_DEVICE_INFO_TYPE(DEVICE_INFO_SET_SDR_WHITE_LEVEL),
             size: size_of::<SetSdrWhiteLevelPacket>() as u32,
@@ -46,9 +46,11 @@ fn apply_sdr_white_nits(adapter_id: LUID, target_id: u32, nits: i32) -> i32 {
         sdr_white_level: (nits as u32) * 1000 / 80,
         final_value: 1,
     };
-    unsafe { DisplayConfigSetDeviceInfo(&mut pkt.header) }
+    // SAFETY: `pkt.header.size` and `r#type` match `SetSdrWhiteLevelPacket`.
+    unsafe { DisplayConfigSetDeviceInfo(&pkt.header) }
 }
 
+#[derive(Debug)]
 pub struct HdrSdrBackend;
 
 impl HdrSdrBackend {
@@ -62,6 +64,7 @@ impl HdrSdrBackend {
         sdr_info.header.size = size_of::<DISPLAYCONFIG_SDR_WHITE_LEVEL>() as u32;
         sdr_info.header.adapterId = adapter_id;
         sdr_info.header.id = target_id;
+        // SAFETY: `sdr_info.header.size` and `r#type` match `DISPLAYCONFIG_SDR_WHITE_LEVEL`.
         if unsafe { DisplayConfigGetDeviceInfo(&mut sdr_info.header) } != ERROR_SUCCESS.0 as i32 {
             return None;
         }
@@ -82,6 +85,7 @@ impl HdrSdrBackend {
             bits_per_color_channel: 0,
             active_color_mode: 0,
         };
+        // SAFETY: `info2.header.size` and `r#type` match `AdvancedColorInfo2`.
         if unsafe { DisplayConfigGetDeviceInfo(&mut info2.header) } == ERROR_SUCCESS.0 as i32 {
             hdr_active = info2.active_color_mode == ADVANCED_COLOR_MODE_HDR;
         } else {
@@ -91,7 +95,9 @@ impl HdrSdrBackend {
             info1.header.size = size_of::<DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO>() as u32;
             info1.header.adapterId = adapter_id;
             info1.header.id = target_id;
+            // SAFETY: `info1.header.size` and `r#type` match `DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO`.
             if unsafe { DisplayConfigGetDeviceInfo(&mut info1.header) } == ERROR_SUCCESS.0 as i32
+                // SAFETY: `info1.Anonymous.value` is a plain `u32` bitfield view initialized by `DisplayConfigGetDeviceInfo`.
                 && (unsafe { info1.Anonymous.value } & 0x2) != 0
             {
                 hdr_active = true;
@@ -112,18 +118,12 @@ impl HdrSdrBackend {
 
     /// Pure conversion helper: 80..480 nits (step 4) -> 0..100%.
     pub fn nits_to_percent(nits: i32) -> i32 {
-        let clamped = nits.clamp(80, 480);
-        clamp_brightness(((clamped - 80) as f64 / 4.0).round() as i32, 0, 100)
+        hdr_nits_to_percent(nits)
     }
 
     /// Pure conversion helper: 0..100% -> 80..480 nits (step 4).
     pub fn percent_to_nits(brightness_pct: i32) -> i32 {
-        let pct = clamp_brightness(brightness_pct, 0, 100);
-        let mut nits = (80 + pct * 4).clamp(80, 480);
-        if nits % 4 != 0 {
-            nits += 4 - (nits % 4);
-        }
-        nits.clamp(80, 480)
+        hdr_percent_to_nits(brightness_pct)
     }
 }
 

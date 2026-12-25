@@ -3,6 +3,7 @@
 
 use std::sync::{Condvar, Mutex};
 
+/// Pending brightness write request for a single monitor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BrightnessCommand {
     pub monitor_id: String,
@@ -20,13 +21,16 @@ impl Default for BrightnessCommand {
     }
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct QueueState {
     writes: Vec<BrightnessCommand>,
     refresh_requested: bool,
     stop_requested: bool,
 }
 
+/// Thread-safe command queue that coalesces repeated brightness writes per monitor
+/// and repeated refresh requests into a single batch for the display worker thread.
+#[derive(Debug)]
 pub struct CoalescingQueue {
     state: Mutex<QueueState>,
     cv: Condvar,
