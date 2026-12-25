@@ -4,18 +4,17 @@
 use std::ffi::c_void;
 use std::mem::{align_of, size_of};
 
-use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, LocalFree, SetLastError, ERROR_ACCESS_DENIED,
-    ERROR_ALREADY_EXISTS, ERROR_INSUFFICIENT_BUFFER, HANDLE, HLOCAL, HWND, WIN32_ERROR,
+    ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_INSUFFICIENT_BUFFER, GetLastError, HANDLE,
+    HLOCAL, HWND, LocalFree, SetLastError, WIN32_ERROR,
 };
 use windows::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows::Win32::Security::{
     GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, IsValidSid,
-    TokenElevation, TokenIntegrityLevel, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES,
-    TOKEN_ELEVATION, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+    PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_MANDATORY_LABEL,
+    TOKEN_QUERY, TokenElevation, TokenIntegrityLevel,
 };
 use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows::Win32::System::SystemServices::SECURITY_MANDATORY_HIGH_RID;
@@ -23,27 +22,49 @@ use windows::Win32::System::Threading::{
     CreateMutexW, GetCurrentProcess, GetCurrentProcessId, OpenProcess, OpenProcessToken,
     PROCESS_QUERY_LIMITED_INFORMATION,
 };
-use windows::Win32::UI::Shell::{ShellExecuteExW, SHELLEXECUTEINFOW};
+use windows::Win32::UI::Shell::{SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::Win32::UI::WindowsAndMessaging::{
     ChangeWindowMessageFilterEx, GetForegroundWindow, GetWindowThreadProcessId, IsWindow,
     MSGFLT_ALLOW, SW_SHOWNORMAL,
 };
+use windows::core::{PCWSTR, w};
 
+use crate::handle::OwnedHandle;
 use crate::types::{WM_APP_SHOW_FLYOUT, WM_APP_TRAY};
+use crate::wide::to_wide_null;
 
-fn to_wide_null(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
+/// RAII guard for memory allocated by Win32 APIs and freed with `LocalFree`.
+struct OwnedLocalMem(*mut c_void);
+
+impl Drop for OwnedLocalMem {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `OwnedLocalMem` exclusively owns the `LocalFree`-allocated pointer.
+            unsafe {
+                let _ = LocalFree(Some(HLOCAL(self.0)));
+            }
+        }
+    }
+}
+
+fn open_current_process_token() -> Option<OwnedHandle> {
+    let mut raw = HANDLE::default();
+    // SAFETY: `GetCurrentProcess()` returns a pseudo-handle valid for the lifetime of the process.
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw) }.ok()?;
+    // SAFETY: `OpenProcessToken` transfers ownership of `raw` to us on success.
+    unsafe { OwnedHandle::from_raw(raw) }
 }
 
 pub(crate) fn get_token_integrity_level_with_buffer(
     h_token: HANDLE,
-    mut stack_buf: Option<&mut [u8]>,
+    stack_buf: Option<&mut [u8]>,
 ) -> u32 {
     if h_token.is_invalid() {
         return 0;
     }
 
     let mut size: u32 = 0;
+    // SAFETY: Passing `None` with size 0 queries the required buffer size for `TokenIntegrityLevel`.
     unsafe {
         let _ = GetTokenInformation(h_token, TokenIntegrityLevel, None, 0, &mut size);
         if GetLastError() != ERROR_INSUFFICIENT_BUFFER
@@ -55,9 +76,9 @@ pub(crate) fn get_token_integrity_level_with_buffer(
 
     let required = size as usize;
     let mut heap_aligned: Vec<u64> = Vec::new();
-    let ptr: *mut u8 = match stack_buf.as_deref_mut() {
+    let ptr: *mut u8 = match stack_buf {
         Some(buf)
-            if (buf.as_ptr() as usize) % align_of::<TOKEN_MANDATORY_LABEL>() == 0
+            if (buf.as_ptr() as usize).is_multiple_of(align_of::<TOKEN_MANDATORY_LABEL>())
                 && buf.len() >= required =>
         {
             buf.as_mut_ptr()
@@ -70,6 +91,8 @@ pub(crate) fn get_token_integrity_level_with_buffer(
     };
 
     let mut ret_size: u32 = 0;
+    // SAFETY: `ptr` points to a properly aligned writable buffer of at least `size` bytes.
+    // On success, `TOKEN_MANDATORY_LABEL` and its SID reside inside that buffer for this scope.
     unsafe {
         if GetTokenInformation(
             h_token,
@@ -102,6 +125,7 @@ pub(crate) fn get_token_integrity_level_with_buffer(
 
 fn get_token_integrity_level(h_token: HANDLE) -> u32 {
     let mut stack_aligned = [0u64; 32]; // 256 bytes, 8-byte aligned
+    // SAFETY: `stack_aligned` is initialized and exclusively borrowed as a byte slice.
     let bytes = unsafe {
         std::slice::from_raw_parts_mut(
             stack_aligned.as_mut_ptr() as *mut u8,
@@ -118,6 +142,7 @@ fn get_current_executable_path_with_capacity(initial_capacity: usize) -> Option<
     let mut capacity = initial_capacity;
     loop {
         let mut buf = vec![0u16; capacity];
+        // SAFETY: `buf` is writable for `buf.len()` UTF-16 code units.
         let len = unsafe { GetModuleFileNameW(None, &mut buf) } as usize;
         if len == 0 {
             return None;
@@ -139,15 +164,15 @@ fn get_current_executable_path_with_capacity(initial_capacity: usize) -> Option<
 }
 
 pub fn is_process_elevated() -> bool {
-    let mut h_token = HANDLE::default();
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut h_token) }.is_err() {
+    let Some(token) = open_current_process_token() else {
         return false;
-    }
+    };
     let mut elev = TOKEN_ELEVATION::default();
     let mut ret_len: u32 = 0;
+    // SAFETY: `elev` is sized exactly to `size_of::<TOKEN_ELEVATION>()`.
     let ok = unsafe {
         GetTokenInformation(
-            h_token,
+            token.as_raw(),
             TokenElevation,
             Some(&mut elev as *mut _ as *mut c_void),
             size_of::<TOKEN_ELEVATION>() as u32,
@@ -155,9 +180,6 @@ pub fn is_process_elevated() -> bool {
         )
         .is_ok()
     };
-    unsafe {
-        let _ = CloseHandle(h_token);
-    }
     if ok {
         elev.TokenIsElevated != 0
     } else {
@@ -166,56 +188,61 @@ pub fn is_process_elevated() -> bool {
 }
 
 pub fn get_current_process_integrity_level() -> u32 {
-    let mut h_token = HANDLE::default();
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut h_token) }.is_err() {
+    let Some(token) = open_current_process_token() else {
         return 0;
-    }
-    let rid = get_token_integrity_level(h_token);
-    unsafe {
-        let _ = CloseHandle(h_token);
-    }
-    rid
+    };
+    get_token_integrity_level(token.as_raw())
 }
 
 pub fn query_window_integrity_level(hwnd: HWND) -> (bool, u32, bool) {
+    // SAFETY: `IsWindow` safely validates any HWND value.
     if hwnd.is_invalid() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return (false, 0, false);
     }
 
     let mut pid: u32 = 0;
+    // SAFETY: `pid` is a valid out-pointer.
     unsafe {
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
     }
     if pid == 0 {
         return (false, 0, false);
     }
+    // SAFETY: `GetCurrentProcessId` has no preconditions.
     if pid == unsafe { GetCurrentProcessId() } {
         let rid = get_current_process_integrity_level();
         return (rid != 0, rid, false);
     }
 
+    // SAFETY: Opening another process for limited query info with a PID returned by the OS.
     let h_proc = match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
-        Ok(h) => h,
+        Ok(h) => {
+            // SAFETY: `OpenProcess` transfers exclusive ownership of `h` on success.
+            match unsafe { OwnedHandle::from_raw(h) } {
+                Some(owned) => owned,
+                None => return (false, 0, false),
+            }
+        }
         Err(_) => {
+            // SAFETY: `GetLastError` reads the calling thread's last-error value.
             let denied = unsafe { GetLastError() } == ERROR_ACCESS_DENIED;
             return (false, 0, denied);
         }
     };
 
-    let mut h_token = HANDLE::default();
-    if unsafe { OpenProcessToken(h_proc, TOKEN_QUERY, &mut h_token) }.is_err() {
+    let mut raw_token = HANDLE::default();
+    // SAFETY: `h_proc` is a valid open process handle and `raw_token` is a valid out-pointer.
+    if unsafe { OpenProcessToken(h_proc.as_raw(), TOKEN_QUERY, &mut raw_token) }.is_err() {
+        // SAFETY: `GetLastError` reads the calling thread's last-error value.
         let denied = unsafe { GetLastError() } == ERROR_ACCESS_DENIED;
-        unsafe {
-            let _ = CloseHandle(h_proc);
-        }
         return (false, 0, denied);
     }
+    // SAFETY: `OpenProcessToken` transfers exclusive ownership of `raw_token` on success.
+    let Some(h_token) = (unsafe { OwnedHandle::from_raw(raw_token) }) else {
+        return (false, 0, false);
+    };
 
-    let rid = get_token_integrity_level(h_token);
-    unsafe {
-        let _ = CloseHandle(h_token);
-        let _ = CloseHandle(h_proc);
-    }
+    let rid = get_token_integrity_level(h_token.as_raw());
     (rid != 0, rid, false)
 }
 
@@ -224,6 +251,7 @@ pub fn is_higher_integrity_rid(candidate_rid: u32, self_rid: u32) -> bool {
 }
 
 pub fn is_foreground_window_higher_integrity() -> bool {
+    // SAFETY: `GetForegroundWindow` has no preconditions.
     let fg = unsafe { GetForegroundWindow() };
     if fg.is_invalid() {
         return false;
@@ -242,15 +270,19 @@ pub fn is_foreground_window_higher_integrity() -> bool {
 }
 
 pub fn allow_tray_messages_across_uipi(hwnd: HWND, taskbar_created_msg: u32) -> bool {
+    // SAFETY: `IsWindow` safely validates any HWND value.
     if hwnd.is_invalid() || !unsafe { IsWindow(Some(hwnd)).as_bool() } {
         return false;
     }
     let mut ok = true;
+    // SAFETY: `hwnd` is verified valid by `IsWindow`.
     ok = unsafe { ChangeWindowMessageFilterEx(hwnd, WM_APP_TRAY, MSGFLT_ALLOW, None).is_ok() } && ok;
+    // SAFETY: `hwnd` is verified valid by `IsWindow`.
     ok = unsafe {
         ChangeWindowMessageFilterEx(hwnd, WM_APP_SHOW_FLYOUT, MSGFLT_ALLOW, None).is_ok()
     } && ok;
     if taskbar_created_msg != 0 {
+        // SAFETY: `hwnd` is verified valid by `IsWindow`.
         ok = unsafe {
             ChangeWindowMessageFilterEx(hwnd, taskbar_created_msg, MSGFLT_ALLOW, None).is_ok()
         } && ok;
@@ -282,6 +314,7 @@ pub fn relaunch_elevated(args: &str) -> bool {
         ..Default::default()
     };
 
+    // SAFETY: All `PCWSTR` fields in `sei` remain valid for the duration of `ShellExecuteExW`.
     unsafe { ShellExecuteExW(&mut sei).is_ok() }
 }
 
@@ -297,6 +330,7 @@ pub fn create_single_instance_mutex(mutex_name: &str) -> (HANDLE, bool, bool) {
     // Grant Authenticated Users & Administrators access and set Medium integrity label (no-write-up)
     // so non-elevated second launches cleanly detect an elevated first instance.
     let sddl = w!("D:(A;;GA;;;AU)(A;;GA;;;BA)S:(ML;;NW;;;ME)");
+    // SAFETY: `sddl` is a static NUL-terminated UTF-16 literal; on success `p_sd` is owned and freed by `_sd_guard`.
     if unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
             sddl,
@@ -311,19 +345,17 @@ pub fn create_single_instance_mutex(mutex_name: &str) -> (HANDLE, bool, bool) {
         sa.bInheritHandle = false.into();
         use_sa = true;
     }
+    let _sd_guard = OwnedLocalMem(p_sd.0);
 
     let wide_name = to_wide_null(mutex_name);
     let p_sa = if use_sa { Some(&sa as *const _) } else { None };
 
+    // SAFETY: Clear last-error before `CreateMutexW` so `ERROR_ALREADY_EXISTS` is unambiguous.
     unsafe { SetLastError(WIN32_ERROR(0)) };
+    // SAFETY: `wide_name` is NUL-terminated and `p_sa` (if `Some`) points to a valid `SECURITY_ATTRIBUTES`.
     let result = unsafe { CreateMutexW(p_sa, true, PCWSTR(wide_name.as_ptr())) };
+    // SAFETY: Read last-error immediately after `CreateMutexW`.
     let err = unsafe { GetLastError() };
-
-    if !p_sd.0.is_null() {
-        unsafe {
-            let _ = LocalFree(Some(HLOCAL(p_sd.0)));
-        }
-    }
 
     match result {
         Ok(h) if !h.is_invalid() => {
@@ -340,14 +372,15 @@ pub fn create_single_instance_mutex(mutex_name: &str) -> (HANDLE, bool, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::Foundation::{CloseHandle, LPARAM, LRESULT, WPARAM};
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::System::SystemServices::{
         SECURITY_MANDATORY_LOW_RID, SECURITY_MANDATORY_MEDIUM_RID,
     };
     use windows::Win32::System::Threading::ReleaseMutex;
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassExW, RegisterWindowMessageW,
-        UnregisterClassW, HWND_MESSAGE, WNDCLASSEXW,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_MESSAGE, RegisterClassExW,
+        RegisterWindowMessageW, UnregisterClassW, WNDCLASSEXW,
     };
 
     #[test]
@@ -356,25 +389,25 @@ mod tests {
         assert!(self_rid >= SECURITY_MANDATORY_LOW_RID as u32);
 
         // Exercise get_token_integrity_level_with_buffer fallback paths
-        assert_eq!(get_token_integrity_level_with_buffer(HANDLE::default(), None), 0);
-        let mut h_token = HANDLE::default();
-        unsafe {
-            assert!(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut h_token).is_ok());
-        }
+        assert_eq!(
+            get_token_integrity_level_with_buffer(HANDLE::default(), None),
+            0
+        );
+        let token = open_current_process_token().expect("open current token");
         let mut too_small = [0u8; 16];
         assert_eq!(
-            get_token_integrity_level_with_buffer(h_token, Some(&mut too_small)),
+            get_token_integrity_level_with_buffer(token.as_raw(), Some(&mut too_small)),
             self_rid
         );
-        assert_eq!(get_token_integrity_level_with_buffer(h_token, None), self_rid);
+        assert_eq!(
+            get_token_integrity_level_with_buffer(token.as_raw(), None),
+            self_rid
+        );
         let mut unaligned = [0u8; 257];
         assert_eq!(
-            get_token_integrity_level_with_buffer(h_token, Some(&mut unaligned[1..])),
+            get_token_integrity_level_with_buffer(token.as_raw(), Some(&mut unaligned[1..])),
             self_rid
         );
-        unsafe {
-            let _ = CloseHandle(h_token);
-        }
 
         // Exercise get_current_executable_path_with_capacity doubling path
         let full = get_current_executable_path_with_capacity(260).expect("full exe path");
@@ -397,22 +430,30 @@ mod tests {
             SECURITY_MANDATORY_MEDIUM_RID as u32,
             SECURITY_MANDATORY_MEDIUM_RID as u32
         ));
-        assert!(!is_higher_integrity_rid(0, SECURITY_MANDATORY_MEDIUM_RID as u32));
-        assert!(!is_higher_integrity_rid(SECURITY_MANDATORY_HIGH_RID as u32, 0));
+        assert!(!is_higher_integrity_rid(
+            0,
+            SECURITY_MANDATORY_MEDIUM_RID as u32
+        ));
+        assert!(!is_higher_integrity_rid(
+            SECURITY_MANDATORY_HIGH_RID as u32,
+            0
+        ));
 
         // Window integrity & UIPI message filter
+        unsafe extern "system" fn test_wnd_proc(
+            hwnd: HWND,
+            msg: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+        ) -> LRESULT {
+            // SAFETY: Forwards window message unchanged to default window proc.
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+
+        // SAFETY: Standard test message-only window lifecycle on the current thread.
         unsafe {
             let h_inst = GetModuleHandleW(None).expect("module handle");
             let class_name = w!("LumaTray_RsTestUipiHost");
-            unsafe extern "system" fn test_wnd_proc(
-                hwnd: HWND,
-                msg: u32,
-                wparam: windows::Win32::Foundation::WPARAM,
-                lparam: windows::Win32::Foundation::LPARAM,
-            ) -> windows::Win32::Foundation::LRESULT {
-                unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
-            }
-
             let wc = WNDCLASSEXW {
                 cbSize: size_of::<WNDCLASSEXW>() as u32,
                 lpfnWndProc: Some(test_wnd_proc),
@@ -475,6 +516,7 @@ mod tests {
         assert!(exists2);
         assert!(!denied2);
 
+        // SAFETY: We exclusively own both mutex handles created above.
         unsafe {
             let _ = CloseHandle(h2);
             let _ = ReleaseMutex(h1);

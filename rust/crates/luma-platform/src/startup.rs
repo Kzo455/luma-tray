@@ -1,23 +1,17 @@
 //! Windows startup registration (Registry Run key + Task Scheduler).
 //! Mirror of `src/ui/startup.h` and `src/ui/startup.cpp`.
 
-use std::ffi::OsString;
-use std::os::windows::ffi::OsStringExt;
+use std::ffi::c_void;
 
-use windows::core::{BSTR, Interface, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_PATH_NOT_FOUND,
-    ERROR_SUCCESS, GetLastError, HLOCAL, LocalFree, MAX_PATH, VARIANT_BOOL, VARIANT_FALSE,
-    VARIANT_TRUE,
+    ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER, ERROR_PATH_NOT_FOUND, GetLastError, HANDLE,
+    HLOCAL, LocalFree, MAX_PATH, VARIANT_BOOL, VARIANT_FALSE, VARIANT_TRUE,
 };
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
-use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_EXPAND_SZ, REG_SZ,
-    REG_VALUE_TYPE, RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
-};
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE};
 use windows::Win32::System::TaskScheduler::{
     IAction, IActionCollection, IExecAction, ILogonTrigger, IRegisteredTask, ITaskDefinition,
     ITaskFolder, ITaskService, ITrigger, ITriggerCollection, TASK_ACTION_EXEC,
@@ -25,27 +19,36 @@ use windows::Win32::System::TaskScheduler::{
     TASK_RUNLEVEL_HIGHEST, TASK_TRIGGER_LOGON, TaskScheduler,
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::core::{BSTR, Interface, PCWSTR, PWSTR, w};
 
 use crate::com::{BstrGuard, ComInitGuard, VariantGuard};
 use crate::elevation::is_process_elevated;
+use crate::handle::OwnedHandle;
+use crate::registry::RegKey;
+use crate::wide::from_wide_null;
 
-const RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const RUN_SUBKEY_W: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
+const RUN_SUBKEY_LABEL: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const DEFAULT_STARTUP_NAME: &str = "LumaTray";
 
-fn to_wide_null(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
+/// RAII guard for memory allocated by Win32 APIs and freed with `LocalFree`.
+struct OwnedLocalMem(*mut c_void);
 
-fn wide_slice_to_string(slice: &[u16]) -> String {
-    let end = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
-    OsString::from_wide(&slice[..end])
-        .to_string_lossy()
-        .into_owned()
+impl Drop for OwnedLocalMem {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `OwnedLocalMem` exclusively owns the `LocalFree`-allocated pointer.
+            unsafe {
+                let _ = LocalFree(Some(HLOCAL(self.0)));
+            }
+        }
+    }
 }
 
 fn get_exe_unquoted_path() -> Option<String> {
     let mut buf: Vec<u16> = vec![0u16; MAX_PATH as usize];
     loop {
+        // SAFETY: `buf` is writable for `buf.len()` UTF-16 code units.
         let len = unsafe { GetModuleFileNameW(None, &mut buf) } as usize;
         if len == 0 {
             return None;
@@ -74,24 +77,24 @@ fn expand_env_vars(input: &str) -> String {
     let chars: Vec<char> = input.chars().collect();
     let mut i = 0;
     while i < chars.len() {
-        if chars[i] == '%' {
-            if let Some(rel_end) = chars[i + 1..].iter().position(|&c| c == '%') {
-                if rel_end == 0 {
-                    out.push('%');
-                    i += 2;
-                    continue;
-                }
-                let name: String = chars[i + 1..i + 1 + rel_end].iter().collect();
-                if let Ok(val) = std::env::var(&name) {
-                    out.push_str(&val);
-                } else {
-                    out.push('%');
-                    out.push_str(&name);
-                    out.push('%');
-                }
-                i += rel_end + 2;
+        if chars[i] == '%'
+            && let Some(rel_end) = chars[i + 1..].iter().position(|&c| c == '%')
+        {
+            if rel_end == 0 {
+                out.push('%');
+                i += 2;
                 continue;
             }
+            let name: String = chars[i + 1..i + 1 + rel_end].iter().collect();
+            if let Ok(val) = std::env::var(&name) {
+                out.push_str(&val);
+            } else {
+                out.push('%');
+                out.push_str(&name);
+                out.push('%');
+            }
+            i += rel_end + 2;
+            continue;
         }
         out.push(chars[i]);
         i += 1;
@@ -100,59 +103,71 @@ fn expand_env_vars(input: &str) -> String {
 }
 
 fn get_current_user_sid_string() -> Option<String> {
+    let mut raw_token = HANDLE::default();
+    // SAFETY: `GetCurrentProcess()` returns a valid pseudo-handle.
+    unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw_token) }.ok()?;
+    // SAFETY: `OpenProcessToken` transfers ownership of `raw_token` on success.
+    let token = unsafe { OwnedHandle::from_raw(raw_token) }?;
+
+    let mut size: u32 = 0;
+    // SAFETY: Query required buffer size for `TokenUser`.
     unsafe {
-        let mut h_token = Default::default();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut h_token).is_err() {
-            return None;
-        }
-        let mut size: u32 = 0;
-        let _ = GetTokenInformation(h_token, TokenUser, None, 0, &mut size);
+        let _ = GetTokenInformation(token.as_raw(), TokenUser, None, 0, &mut size);
         if GetLastError() != ERROR_INSUFFICIENT_BUFFER || size == 0 {
-            let _ = CloseHandle(h_token);
             return None;
         }
-        let mut buf: Vec<u8> = vec![0u8; size as usize];
-        let ok = GetTokenInformation(
-            h_token,
+    }
+
+    let words = (size as usize).div_ceil(std::mem::size_of::<u64>());
+    let mut aligned: Vec<u64> = vec![0u64; words];
+    // SAFETY: `aligned` is 8-byte aligned and sized for at least `size` bytes.
+    let ok = unsafe {
+        GetTokenInformation(
+            token.as_raw(),
             TokenUser,
-            Some(buf.as_mut_ptr().cast()),
+            Some(aligned.as_mut_ptr().cast()),
             size,
             &mut size,
         )
-        .is_ok();
-        let _ = CloseHandle(h_token);
-        if !ok {
-            return None;
-        }
-        let tu = &*(buf.as_ptr().cast::<TOKEN_USER>());
-        if tu.User.Sid.is_invalid() {
-            return None;
-        }
-        let mut sid_str = PWSTR::null();
-        if ConvertSidToStringSidW(tu.User.Sid, &mut sid_str).is_err() || sid_str.is_null() {
-            return None;
-        }
-        let result = sid_str.to_string().ok();
-        let _ = LocalFree(Some(HLOCAL(sid_str.0.cast())));
-        result
+        .is_ok()
+    };
+    if !ok {
+        return None;
     }
+
+    // SAFETY: `GetTokenInformation(TokenUser)` populated a valid `TOKEN_USER` at the start of `aligned`.
+    let tu = unsafe { &*(aligned.as_ptr().cast::<TOKEN_USER>()) };
+    if tu.User.Sid.is_invalid() {
+        return None;
+    }
+    let mut sid_str = PWSTR::null();
+    // SAFETY: `tu.User.Sid` is valid for the lifetime of `aligned`; on success `sid_str` is freed by `_guard`.
+    if unsafe { ConvertSidToStringSidW(tu.User.Sid, &mut sid_str) }.is_err() || sid_str.is_null() {
+        return None;
+    }
+    let _guard = OwnedLocalMem(sid_str.0.cast());
+    // SAFETY: `ConvertSidToStringSidW` returns a NUL-terminated UTF-16 string.
+    unsafe { sid_str.to_string().ok() }
 }
 
 fn connect_task_service() -> windows::core::Result<(ITaskService, ITaskFolder)> {
+    // SAFETY: Caller initializes COM via `ComInitGuard` before connecting to Task Scheduler.
+    let service: ITaskService =
+        unsafe { CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)? };
+    let empty = VariantGuard::new();
+    // SAFETY: Empty `VARIANT` parameters connect to the local Task Scheduler with default credentials.
     unsafe {
-        let service: ITaskService =
-            CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER)?;
-        let empty = VariantGuard::new();
         service.Connect(
             empty.as_ref(),
             empty.as_ref(),
             empty.as_ref(),
             empty.as_ref(),
         )?;
-        let root_path = BstrGuard::new("\\");
-        let root_folder = service.GetFolder(root_path.as_bstr())?;
-        Ok((service, root_folder))
     }
+    let root_path = BstrGuard::new("\\");
+    // SAFETY: `root_path` is a valid BSTR naming the root Task Scheduler folder.
+    let root_folder = unsafe { service.GetFolder(root_path.as_bstr())? };
+    Ok((service, root_folder))
 }
 
 fn trim_ws_and_nul(s: &str) -> &str {
@@ -175,6 +190,7 @@ fn hresult_from_win32(code: u32) -> i32 {
     }
 }
 
+#[derive(Debug)]
 pub struct StartupManager;
 
 impl StartupManager {
@@ -189,7 +205,8 @@ impl StartupManager {
         if !enabled {
             let task_removed = Self::set_scheduled_task_enabled(false, DEFAULT_STARTUP_NAME);
             let reg_removed = Self::set_registry_startup_enabled(false, DEFAULT_STARTUP_NAME);
-            return reg_removed && (task_removed || !Self::is_scheduled_task_enabled(DEFAULT_STARTUP_NAME));
+            return reg_removed
+                && (task_removed || !Self::is_scheduled_task_enabled(DEFAULT_STARTUP_NAME));
         }
 
         if is_process_elevated() {
@@ -225,109 +242,47 @@ impl StartupManager {
             return false;
         }
 
-        let subkey_w = to_wide_null(RUN_SUBKEY);
-        let value_w = to_wide_null(value_name);
-
-        unsafe {
-            let mut h_key = HKEY::default();
-            if RegOpenKeyExW(
-                HKEY_CURRENT_USER,
-                PCWSTR(subkey_w.as_ptr()),
-                Some(0),
-                KEY_READ,
-                &mut h_key,
-            ) != ERROR_SUCCESS
-            {
-                return false;
-            }
-
-            let mut reg_type = REG_VALUE_TYPE(0);
-            let mut size: u32 = 0;
-            let rc = RegQueryValueExW(
-                h_key,
-                PCWSTR(value_w.as_ptr()),
-                None,
-                Some(&mut reg_type),
-                None,
-                Some(&mut size),
-            );
-            if rc != ERROR_SUCCESS
-                || (reg_type != REG_SZ && reg_type != REG_EXPAND_SZ)
-                || size <= 2
-            {
-                let _ = RegCloseKey(h_key);
-                return false;
-            }
-
-            let mut buf_u16: Vec<u16> = vec![0u16; (size as usize / 2) + 1];
-            let mut read_bytes = size;
-            let rc = RegQueryValueExW(
-                h_key,
-                PCWSTR(value_w.as_ptr()),
-                None,
-                Some(&mut reg_type),
-                Some(buf_u16.as_mut_ptr().cast::<u8>()),
-                Some(&mut read_bytes),
-            );
-            let _ = RegCloseKey(h_key);
-            if rc != ERROR_SUCCESS || (reg_type != REG_SZ && reg_type != REG_EXPAND_SZ) {
-                return false;
-            }
-
-            let wchar_len = read_bytes as usize / 2;
-            let mut value = wide_slice_to_string(&buf_u16[..wchar_len.min(buf_u16.len())]);
-            if reg_type == REG_EXPAND_SZ && !value.is_empty() {
-                value = expand_env_vars(&value);
-            }
-
-            Self::matches_executable_path(&value, &exe_path)
+        // SAFETY: `RUN_SUBKEY_W` is a static `w!(...)` NUL-terminated UTF-16 literal.
+        let Ok(key) =
+            (unsafe { RegKey::open_pcwstr(HKEY_CURRENT_USER, RUN_SUBKEY_W, KEY_READ.0, RUN_SUBKEY_LABEL) })
+        else {
+            return false;
+        };
+        let Ok((mut value, is_expand)) = key.get_string_with_type(value_name) else {
+            return false;
+        };
+        if value.is_empty() {
+            return false;
         }
+        if is_expand {
+            value = expand_env_vars(&value);
+        }
+        Self::matches_executable_path(&value, &exe_path)
     }
 
     pub fn set_registry_startup_enabled(enabled: bool, value_name: &str) -> bool {
         if value_name.is_empty() {
             return false;
         }
-        let subkey_w = to_wide_null(RUN_SUBKEY);
-        let value_w = to_wide_null(value_name);
-
-        unsafe {
-            let mut h_key = HKEY::default();
-            if RegOpenKeyExW(
+        // SAFETY: `RUN_SUBKEY_W` is a static `w!(...)` NUL-terminated UTF-16 literal.
+        let Ok(key) = (unsafe {
+            RegKey::open_pcwstr(
                 HKEY_CURRENT_USER,
-                PCWSTR(subkey_w.as_ptr()),
-                Some(0),
-                KEY_SET_VALUE,
-                &mut h_key,
-            ) != ERROR_SUCCESS
-            {
+                RUN_SUBKEY_W,
+                KEY_SET_VALUE.0,
+                RUN_SUBKEY_LABEL,
+            )
+        }) else {
+            return false;
+        };
+
+        if enabled {
+            let Some(cmd) = get_exe_quoted_path() else {
                 return false;
-            }
-
-            let ok = if enabled {
-                if let Some(cmd) = get_exe_quoted_path() {
-                    let cmd_w = to_wide_null(&cmd);
-                    let bytes = std::slice::from_raw_parts(
-                        cmd_w.as_ptr().cast::<u8>(),
-                        cmd_w.len() * std::mem::size_of::<u16>(),
-                    );
-                    RegSetValueExW(
-                        h_key,
-                        PCWSTR(value_w.as_ptr()),
-                        Some(0),
-                        REG_SZ,
-                        Some(bytes),
-                    ) == ERROR_SUCCESS
-                } else {
-                    false
-                }
-            } else {
-                let rc = RegDeleteValueW(h_key, PCWSTR(value_w.as_ptr()));
-                rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND
             };
-
-            let _ = RegCloseKey(h_key);
-            ok
+            key.set_string(value_name, &cmd).is_ok()
+        } else {
+            key.delete_value_if_exists(value_name).is_ok()
         }
     }
 
@@ -345,11 +300,13 @@ impl StartupManager {
         };
 
         let name_bstr = BstrGuard::new(task_name);
+        // SAFETY: COM is initialized and `name_bstr` is a valid BSTR.
         let task: IRegisteredTask = match unsafe { root_folder.GetTask(name_bstr.as_bstr()) } {
             Ok(t) => t,
             Err(_) => return false,
         };
 
+        // SAFETY: `task` is a valid `IRegisteredTask` interface pointer.
         let enabled: VARIANT_BOOL = match unsafe { task.Enabled() } {
             Ok(v) => v,
             Err(_) => return false,
@@ -365,20 +322,24 @@ impl StartupManager {
             return false;
         }
 
+        // SAFETY: `task` is valid while `com` is alive.
         let def: ITaskDefinition = match unsafe { task.Definition() } {
             Ok(d) => d,
             Err(_) => return false,
         };
+        // SAFETY: `def` is valid while `com` is alive.
         let actions: IActionCollection = match unsafe { def.Actions() } {
             Ok(a) => a,
             Err(_) => return false,
         };
         let mut count: i32 = 0;
+        // SAFETY: `count` is a valid out-pointer.
         if unsafe { actions.Count(&mut count) }.is_err() || count <= 0 {
             return false;
         }
 
         for i in 1..=count {
+            // SAFETY: Task Scheduler collections are 1-indexed (`1..=count`).
             let action: IAction = match unsafe { actions.get_Item(i) } {
                 Ok(a) => a,
                 Err(_) => continue,
@@ -388,10 +349,11 @@ impl StartupManager {
                 Err(_) => continue,
             };
             let mut raw_path = BSTR::new();
+            // SAFETY: `raw_path` is a valid out-BSTR parameter.
             if unsafe { exec_action.Path(&mut raw_path) }.is_err() {
                 continue;
             }
-            let path_str = wide_slice_to_string(&raw_path);
+            let path_str = from_wide_null(&raw_path);
             if Self::matches_executable_path(&path_str, &exe_path) {
                 return true;
             }
@@ -414,6 +376,7 @@ impl StartupManager {
 
         let name_bstr = BstrGuard::new(task_name);
         if !enabled {
+            // SAFETY: COM is initialized and `name_bstr` is a valid BSTR.
             match unsafe { root_folder.DeleteTask(name_bstr.as_bstr(), 0) } {
                 Ok(()) => return true,
                 Err(e) => {
@@ -431,42 +394,56 @@ impl StartupManager {
             return false;
         }
 
+        // SAFETY: COM is initialized and `service` is a valid `ITaskService`.
         let task_def: ITaskDefinition = match unsafe { service.NewTask(0) } {
             Ok(d) => d,
             Err(_) => return false,
         };
 
+        // SAFETY: `task_def` is valid while `com` is alive; `BstrGuard` owns each BSTR passed.
         if let Ok(reg_info) = unsafe { task_def.RegistrationInfo() } {
             let author = BstrGuard::new(DEFAULT_STARTUP_NAME);
+            // SAFETY: `author` is a valid BSTR.
             let _ = unsafe { reg_info.SetAuthor(author.as_bstr()) };
         }
 
         let user_sid = get_current_user_sid_string();
 
+        // SAFETY: `task_def` is valid while `com` is alive.
         if let Ok(principal) = unsafe { task_def.Principal() } {
             if let Some(ref sid) = user_sid {
                 let sid_bstr = BstrGuard::new(sid);
+                // SAFETY: `sid_bstr` is a valid BSTR.
                 let _ = unsafe { principal.SetUserId(sid_bstr.as_bstr()) };
             }
-            let _ = unsafe { principal.SetLogonType(TASK_LOGON_INTERACTIVE_TOKEN) };
-            let _ = unsafe { principal.SetRunLevel(TASK_RUNLEVEL_HIGHEST) };
+            // SAFETY: Setting enum properties on a valid `IPrincipal`.
+            unsafe {
+                let _ = principal.SetLogonType(TASK_LOGON_INTERACTIVE_TOKEN);
+                let _ = principal.SetRunLevel(TASK_RUNLEVEL_HIGHEST);
+            }
         }
 
+        // SAFETY: `task_def` is valid while `com` is alive.
         if let Ok(settings) = unsafe { task_def.Settings() } {
-            let _ = unsafe { settings.SetDisallowStartIfOnBatteries(VARIANT_FALSE) };
-            let _ = unsafe { settings.SetStopIfGoingOnBatteries(VARIANT_FALSE) };
-            let _ = unsafe { settings.SetMultipleInstances(TASK_INSTANCES_IGNORE_NEW) };
-            let _ = unsafe { settings.SetAllowDemandStart(VARIANT_TRUE) };
-            let _ = unsafe { settings.SetEnabled(VARIANT_TRUE) };
-            let _ = unsafe { settings.SetPriority(5) };
             let no_limit = BstrGuard::new("PT0S");
-            let _ = unsafe { settings.SetExecutionTimeLimit(no_limit.as_bstr()) };
+            // SAFETY: Setting standard task properties on a valid `ITaskSettings`.
+            unsafe {
+                let _ = settings.SetDisallowStartIfOnBatteries(VARIANT_FALSE);
+                let _ = settings.SetStopIfGoingOnBatteries(VARIANT_FALSE);
+                let _ = settings.SetMultipleInstances(TASK_INSTANCES_IGNORE_NEW);
+                let _ = settings.SetAllowDemandStart(VARIANT_TRUE);
+                let _ = settings.SetEnabled(VARIANT_TRUE);
+                let _ = settings.SetPriority(5);
+                let _ = settings.SetExecutionTimeLimit(no_limit.as_bstr());
+            }
         }
 
+        // SAFETY: Creating a logon trigger on a valid `ITaskDefinition`.
         let triggers: ITriggerCollection = match unsafe { task_def.Triggers() } {
             Ok(t) => t,
             Err(_) => return false,
         };
+        // SAFETY: `triggers` is a valid `ITriggerCollection`.
         let trigger: ITrigger = match unsafe { triggers.Create(TASK_TRIGGER_LOGON) } {
             Ok(t) => t,
             Err(_) => return false,
@@ -476,17 +453,23 @@ impl StartupManager {
             Err(_) => return false,
         };
         let trig_id = BstrGuard::new("LumaTrayLogon");
-        let _ = unsafe { logon_trigger.SetId(trig_id.as_bstr()) };
-        let _ = unsafe { logon_trigger.SetEnabled(VARIANT_TRUE) };
+        // SAFETY: Configuring fields on a valid `ILogonTrigger`.
+        unsafe {
+            let _ = logon_trigger.SetId(trig_id.as_bstr());
+            let _ = logon_trigger.SetEnabled(VARIANT_TRUE);
+        }
         if let Some(ref sid) = user_sid {
             let sid_bstr = BstrGuard::new(sid);
+            // SAFETY: `sid_bstr` is a valid BSTR.
             let _ = unsafe { logon_trigger.SetUserId(sid_bstr.as_bstr()) };
         }
 
+        // SAFETY: Creating an exec action on a valid `ITaskDefinition`.
         let actions: IActionCollection = match unsafe { task_def.Actions() } {
             Ok(a) => a,
             Err(_) => return false,
         };
+        // SAFETY: `actions` is a valid `IActionCollection`.
         let action: IAction = match unsafe { actions.Create(TASK_ACTION_EXEC) } {
             Ok(a) => a,
             Err(_) => return false,
@@ -496,11 +479,13 @@ impl StartupManager {
             Err(_) => return false,
         };
         let exe_bstr = BstrGuard::new(&exe_path);
+        // SAFETY: `exe_bstr` is a valid BSTR.
         if unsafe { exec_action.SetPath(exe_bstr.as_bstr()) }.is_err() {
             return false;
         }
 
         let empty = VariantGuard::new();
+        // SAFETY: All COM interfaces, BSTRs, and VARIANTs are valid for the duration of the call.
         let res = unsafe {
             root_folder.RegisterTaskDefinition(
                 name_bstr.as_bstr(),
@@ -552,11 +537,20 @@ mod tests {
     fn test_startup_helpers_and_path_matching() {
         // Registry startup helper roundtrip on an isolated test value name
         let test_run_val = "LumaTray_UnitTest_Startup_Temp_Rs";
-        assert!(StartupManager::set_registry_startup_enabled(false, test_run_val));
+        assert!(StartupManager::set_registry_startup_enabled(
+            false,
+            test_run_val
+        ));
         assert!(!StartupManager::is_registry_startup_enabled(test_run_val));
-        assert!(StartupManager::set_registry_startup_enabled(true, test_run_val));
+        assert!(StartupManager::set_registry_startup_enabled(
+            true,
+            test_run_val
+        ));
         assert!(StartupManager::is_registry_startup_enabled(test_run_val));
-        assert!(StartupManager::set_registry_startup_enabled(false, test_run_val));
+        assert!(StartupManager::set_registry_startup_enabled(
+            false,
+            test_run_val
+        ));
         assert!(!StartupManager::is_registry_startup_enabled(test_run_val));
 
         assert!(!StartupManager::is_registry_startup_enabled(""));
@@ -592,6 +586,9 @@ mod tests {
             r#""C:\Program Files\LumaTray\luma-tray.exe"#,
             r"C:\Program Files\LumaTray\luma-tray.exe"
         ));
-        assert!(!StartupManager::matches_executable_path("", r"C:\luma-tray.exe"));
+        assert!(!StartupManager::matches_executable_path(
+            "",
+            r"C:\luma-tray.exe"
+        ));
     }
 }

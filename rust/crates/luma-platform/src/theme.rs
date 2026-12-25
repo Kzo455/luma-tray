@@ -1,91 +1,50 @@
 //! Windows theme & accent color helpers (registry reads).
 //! Mirror of `src/ui/theme_utils.h`.
 
-use std::ffi::OsStr;
-use std::os::windows::ffi::OsStrExt;
-
-use windows::core::PCWSTR;
 use windows::Win32::Foundation::COLORREF;
-use windows::Win32::System::Registry::{
-    RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER, KEY_READ, REG_DWORD,
-    REG_VALUE_TYPE,
-};
+use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, KEY_READ};
+use windows::core::{PCWSTR, w};
 
-const PERSONALIZE_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
-const DWM_SUBKEY: &str = r"Software\Microsoft\Windows\DWM";
-const SYSTEM_USES_LIGHT_THEME_VALUE: &str = "SystemUsesLightTheme";
-const APPS_USE_LIGHT_THEME_VALUE: &str = "AppsUseLightTheme";
-const ACCENT_COLOR_VALUE: &str = "AccentColor";
+use crate::registry::RegKey;
+
+const PERSONALIZE_SUBKEY_W: PCWSTR =
+    w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+const DWM_SUBKEY_W: PCWSTR = w!(r"Software\Microsoft\Windows\DWM");
+const SYSTEM_USES_LIGHT_THEME_W: PCWSTR = w!("SystemUsesLightTheme");
+const APPS_USE_LIGHT_THEME_W: PCWSTR = w!("AppsUseLightTheme");
+const ACCENT_COLOR_W: PCWSTR = w!("AccentColor");
 
 /// Fluent Blue fallback: RGB(0, 120, 212) = 0x00D47800 (COLORREF is 0x00BBGGRR).
 const FLUENT_BLUE_FALLBACK: COLORREF = COLORREF((120 << 8) | (212 << 16));
 
-fn to_wide_null(s: &str) -> Vec<u16> {
-    OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+pub fn read_reg_dword(root: HKEY, subkey: &str, value: &str) -> Option<u32> {
+    let key = RegKey::open(root, subkey, KEY_READ.0).ok()?;
+    key.get_dword(value).ok()
 }
 
-pub fn read_reg_dword(root: HKEY, subkey: &str, value: &str) -> Option<u32> {
-    let subkey_w = to_wide_null(subkey);
-    let value_w = to_wide_null(value);
-    let mut hkey = HKEY::default();
-
-    unsafe {
-        let rc = RegOpenKeyExW(
-            root,
-            PCWSTR(subkey_w.as_ptr()),
-            Some(0),
-            KEY_READ,
-            &mut hkey,
-        );
-        if rc.is_err() {
-            return None;
-        }
-
-        let mut reg_type = REG_VALUE_TYPE::default();
-        let mut out: u32 = 0;
-        let mut size = std::mem::size_of::<u32>() as u32;
-        let rc = RegQueryValueExW(
-            hkey,
-            PCWSTR(value_w.as_ptr()),
-            None,
-            Some(&mut reg_type),
-            Some((&mut out as *mut u32).cast::<u8>()),
-            Some(&mut size),
-        );
-        let _ = RegCloseKey(hkey);
-
-        if rc.is_ok() && reg_type == REG_DWORD {
-            Some(out)
-        } else {
-            None
-        }
-    }
+fn read_hkcu_dword_static(subkey: PCWSTR, value: PCWSTR) -> Option<u32> {
+    // SAFETY: All callers pass static `w!(...)` NUL-terminated UTF-16 literals.
+    let key = unsafe { RegKey::open_pcwstr(HKEY_CURRENT_USER, subkey, KEY_READ.0, "") }.ok()?;
+    // SAFETY: All callers pass static `w!(...)` NUL-terminated UTF-16 literals.
+    unsafe { key.get_dword_pcwstr(value, "") }.ok()
 }
 
 pub fn system_uses_light_theme() -> bool {
-    read_reg_dword(
-        HKEY_CURRENT_USER,
-        PERSONALIZE_SUBKEY,
-        SYSTEM_USES_LIGHT_THEME_VALUE,
-    )
-    .map(|v| v != 0)
-    .unwrap_or(false)
+    read_hkcu_dword_static(PERSONALIZE_SUBKEY_W, SYSTEM_USES_LIGHT_THEME_W)
+        .map(|v| v != 0)
+        .unwrap_or(false)
 }
 
 pub fn apps_use_light_theme() -> bool {
-    read_reg_dword(
-        HKEY_CURRENT_USER,
-        PERSONALIZE_SUBKEY,
-        APPS_USE_LIGHT_THEME_VALUE,
-    )
-    .map(|v| v != 0)
-    .unwrap_or(false)
+    read_hkcu_dword_static(PERSONALIZE_SUBKEY_W, APPS_USE_LIGHT_THEME_W)
+        .map(|v| v != 0)
+        .unwrap_or(false)
 }
 
 pub fn get_windows_accent_color() -> COLORREF {
     // HKCU\Software\Microsoft\Windows\DWM\AccentColor is stored as 0xAABBGGRR
     // (COLORREF with alpha in high byte).
-    if let Some(abgr) = read_reg_dword(HKEY_CURRENT_USER, DWM_SUBKEY, ACCENT_COLOR_VALUE) {
+    if let Some(abgr) = read_hkcu_dword_static(DWM_SUBKEY_W, ACCENT_COLOR_W) {
         COLORREF(abgr & 0x00FF_FFFF)
     } else {
         FLUENT_BLUE_FALLBACK
