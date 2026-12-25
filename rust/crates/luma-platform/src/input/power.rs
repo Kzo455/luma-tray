@@ -1,6 +1,7 @@
 //! Power broadcast listener (WM_POWERBROADCAST / display brightness changes / resume).
 //! Direct port of `src/input/power_listener.h` and `src/input/power_listener.cpp`.
 
+use std::fmt;
 use std::ptr;
 
 use windows::core::GUID;
@@ -31,6 +32,16 @@ pub struct PowerListener {
     on_wake: Option<WakeCallback>,
 }
 
+impl fmt::Debug for PowerListener {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PowerListener")
+            .field("brightness_notify", &self.brightness_notify)
+            .field("has_brightness_cb", &self.on_brightness.is_some())
+            .field("has_wake_cb", &self.on_wake.is_some())
+            .finish()
+    }
+}
+
 impl Drop for PowerListener {
     fn drop(&mut self) {
         self.shutdown();
@@ -56,6 +67,7 @@ impl PowerListener {
             return false;
         }
 
+        // SAFETY: `hwnd` is checked non-null and `GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS` is valid.
         let handle = unsafe {
             RegisterPowerSettingNotification(
                 hwnd.into(),
@@ -77,6 +89,7 @@ impl PowerListener {
 
     pub fn shutdown(&mut self) {
         if self.brightness_notify.0 != 0 {
+            // SAFETY: `self.brightness_notify` was returned by RegisterPowerSettingNotification.
             unsafe {
                 let _ = UnregisterPowerSettingNotification(self.brightness_notify);
             }
@@ -87,10 +100,12 @@ impl PowerListener {
     pub fn handle_power_broadcast(&mut self, wparam: WPARAM, lparam: LPARAM) -> bool {
         let wp = wparam.0 as u32;
         if wp == PBT_POWERSETTINGCHANGE && lparam.0 != 0 {
+            // SAFETY: Windows sends a valid pointer to POWERBROADCAST_SETTING for PBT_POWERSETTINGCHANGE.
             let pbs = unsafe { &*(lparam.0 as *const POWERBROADCAST_SETTING) };
             if pbs.PowerSetting == GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS
                 && pbs.DataLength as usize >= std::mem::size_of::<u32>()
             {
+                // SAFETY: `DataLength >= size_of::<u32>()`; read_unaligned avoids alignment UB.
                 let val = unsafe { ptr::read_unaligned(pbs.Data.as_ptr() as *const u32) };
                 if let Some(cb) = self.on_brightness.as_mut() {
                     cb(clamp_brightness(val as i32, 0, 100));
