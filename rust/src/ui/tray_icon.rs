@@ -1690,7 +1690,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires core::elevation and ui::theme_utils (todo! on port/ui-shell)"]
     fn test_tray_hover_hook_and_raw_mouse_fallback() {
         use windows::Win32::UI::WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_MESSAGE, PeekMessageW,

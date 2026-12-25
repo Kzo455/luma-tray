@@ -49,25 +49,53 @@ All original C++ files under `src/`, `tests/`, `resources/`, `CMakeLists.txt`, `
 
 ## C++ Test Mapping (17 tests in `tests/test_main.cpp`)
 
-| # | C++ Test Function | Target Rust Module | Owner Worker |
+| # | C++ Test Function | Rust Test Function(s) | Status |
 |---|---|---|---|
-| 1 | `TestConfig` | `core::config` | `core` |
-| 2 | `TestSyncEngineAbsoluteAndAntiLoop` | `core::sync_engine` | `core` |
-| 3 | `TestSyncEngineRelativeAndPerMonitor` | `core::sync_engine` | `core` |
-| 4 | `TestHidProcessorRepeatAndCustom` | `input::hid_listener` | `input` |
-| 5 | `TestCoalescingQueue` | `display::coalescing_queue` | `display` |
-| 6 | `TestDisplayTopologyAndWmiMatching` | `display::{display_topology, wmi_backend}` | `display` |
-| 7 | `TestTwinkleTrayExternalMonitorMatchingAndRules` | `display::{ddcci_backend, hdr_backend}` | `display` |
-| 8 | `TestEdgeCases` | `core::sync_engine` + `input::hid_listener` | `core` / `input` |
-| 9 | `TestFlyoutWindowDpiAndLayout` | `ui::flyout_window` | `ui-windows` |
-| 10 | `TestHidListenerRegisterUnregister` | `input::hid_listener` | `input` |
-| 11 | `TestMonitorManagerLiveRefresh` | `display::monitor_manager` | `display` |
-| 12 | `TestMonitorManagerWorkerWriteFailureAndSeqRace` | `display::monitor_manager` | `display` |
-| 13 | `TestTrayWheelAndDeltaSync` | `ui::tray_icon` | `ui-shell` |
-| 14 | `TestElevationUipiAndStartupHelpers` | `core::elevation` + `ui::startup` | `core` / `ui-shell` |
-| 15 | `TestMouseChordProcessorAndExcludedProcesses` | `input::mouse_chord` | `mouse` |
-| 16 | `TestAudioControllerAndOsdSmoke` | `audio::audio_controller` + `ui::osd_window` | `input` / `ui-windows` |
-| 17 | `TestUnifiedGlobalMouseHookAndTrayNoDoubleStep` | `input::mouse_chord` + `ui::tray_icon` | `mouse` / `ui-shell` |
+| 1 | `TestConfig` | `core::config::tests::test_config` | PASS |
+| 2 | `TestSyncEngineAbsoluteAndAntiLoop` | `core::sync_engine::tests::test_sync_engine_absolute_and_anti_loop` | PASS |
+| 3 | `TestSyncEngineRelativeAndPerMonitor` | `core::sync_engine::tests::test_sync_engine_relative_and_per_monitor` | PASS |
+| 4 | `TestHidProcessorRepeatAndCustom` | `input::hid_listener::tests::test_hid_processor_repeat_and_custom` | PASS |
+| 5 | `TestCoalescingQueue` | `display::coalescing_queue::tests::test_coalescing_queue` | PASS |
+| 6 | `TestDisplayTopologyAndWmiMatching` | `display::display_topology::tests::test_display_topology_helpers_and_live_enum`, `display::wmi_backend::tests::test_wmi_matching_and_safearray` | PASS |
+| 7 | `TestTwinkleTrayExternalMonitorMatchingAndRules` | `display::ddcci_backend::tests::test_twinkle_tray_external_monitor_matching_and_rules`, `display::ddcci_backend::tests::test_ddcci_live_probe_sanity`, `display::hdr_backend::tests::test_hdr_nits_percent_conversion` | PASS |
+| 8 | `TestEdgeCases` | `core::sync_engine::tests::test_edge_cases_core`, `input::hid_listener::tests::test_hid_inspector_disabled_produces_no_logs` | PASS |
+| 9 | `TestFlyoutWindowDpiAndLayout` | `ui::flyout_window::tests::test_flyout_window_dpi_and_layout` | PASS |
+| 10 | `TestHidListenerRegisterUnregister` | `input::hid_listener::tests::test_hid_listener_register_unregister` | PASS |
+| 11 | `TestMonitorManagerLiveRefresh` | `display::monitor_manager::tests::test_monitor_manager_live_refresh` | PASS |
+| 12 | `TestMonitorManagerWorkerWriteFailureAndSeqRace` | `display::monitor_manager::tests::test_monitor_manager_worker_write_failure_and_seq_race` | PASS |
+| 13 | `TestTrayWheelAndDeltaSync` | `ui::tray_icon::tests::test_wheel_delta_accumulator`, `ui::tray_icon::tests::test_wheel_message_and_step_clamping`, `ui::tray_icon::tests::test_is_non_tray_explorer_class` | PASS |
+| 14 | `TestElevationUipiAndStartupHelpers` | `core::elevation::tests::test_elevation_and_uipi_helpers`, `ui::startup::tests::test_startup_helpers_and_path_matching` | PASS |
+| 15 | `TestMouseChordProcessorAndExcludedProcesses` | `input::mouse_chord::tests::test_mouse_chord_processor_and_excluded_processes` | PASS |
+| 16 | `TestAudioControllerAndOsdSmoke` | `audio::audio_controller::tests::test_audio_controller_smoke`, `ui::osd_window::tests::test_osd_window_smoke` | PASS |
+| 17 | `TestUnifiedGlobalMouseHookAndTrayNoDoubleStep` | `input::mouse_chord::tests::test_unified_global_mouse_hook_part`, `ui::tray_icon::tests::test_tray_hover_hook_and_raw_mouse_fallback` | PASS |
+
+Additional Rust-only tests:
+- `input::power_listener::tests::handle_power_broadcast_brightness_and_wake`
+- `ui::theme_utils::tests::fluent_blue_fallback_matches_rgb_0_120_212`
+- `ui::theme_utils::tests::read_reg_dword_missing_key_returns_none`
+- `ui::theme_utils::tests::theme_helpers_do_not_panic`
+
+## Final Verification Results (`rust-port`)
+
+- `cargo test`: **30 passed, 0 failed, 0 ignored** (+ 0 doc-tests)
+- `cargo clippy --no-deps`: **0 errors** (22 minor style warnings in lib, 2 in bin)
+- `cargo build --release`: **OK** (0 errors, 0 warnings)
+- Release binary: `rust/target/release/luma-tray.exe` — **975,872 bytes (0.93 MB)**
+- Smoke launch: `luma-tray.exe` launched (`pid=20524`) and exited cleanly with `exitCode=0` (no crash/panic).
+- C++ reference untouched: `git diff master..rust-port --stat -- src tests CMakeLists.txt CMakePresets.json resources README.md` is empty.
+- No remaining `todo!()` / `unimplemented!()` macros in `rust/src/`.
+
+## Known Non-Blocking Gaps / Follow-ups
+
+1. `rust/src/input/hid_listener.rs`: uses local `default_inspector_log_path()` (reading `APPDATA`) instead of `ConfigManager::get_inspector_log_path()`.
+2. `rust/src/display/monitor_manager.rs`: defines a private `ComInitGuard` duplicating `crate::core::com_utils::ComInitGuard`.
+3. `rust/src/input/mouse_chord.rs`: test-only `default_mouse_config()` duplicates default `AppConfig` locally (stale comment at line 4021 referencing `todo!()`). Production `flush_latency_logs()` already calls `ConfigManager::get_mouse_latency_log_path()`.
+4. Local Win32 constants defined where `windows 0.101.0` omits them or to avoid extra `Cargo.toml` features:
+   - `display/display_topology.rs`: `EDD_GET_DEVICE_INTERFACE_NAME` (`0x1`)
+   - `display/wmi_backend.rs`: `RPC_C_AUTHN_WINNT` (`10`), `RPC_C_AUTHZ_NONE` (`0`)
+   - `display/hdr_backend.rs`: `DEVICE_INFO_*`, `DISPLAYCONFIG_COLOR_ENCODING_RGB` (`0`)
+   - `ui/tray_icon.rs`: `NIN_KEYSELECT = NIN_SELECT | 0x1`, pure-Rust `mul_div`
+   - `ui/startup.rs`: pure-Rust `expand_env_vars` (avoids `Win32_System_Environment`)
 
 ## Parity Rules
 
