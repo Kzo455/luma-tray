@@ -15,7 +15,7 @@ luma-tray  ──►  luma-platform  ──►  luma-core
   - Thin compatibility shims: `types.rs` (`MonitorInfo` with `HMONITOR`/`LUID` + re-exports from `luma-core`), `config.rs` (`%APPDATA%\LumaTray\...` path wrapper), `sync_engine.rs` (`MonitorInfo` adapter).
 - **`luma-tray`** (`#![deny(unsafe_code)]` with per-module `#[allow(unsafe_code)]` only where Win32 UI/interop remains)
   - Binary composition root (`main.rs`, 121 lines), `app/{events,controller,commands,menu}.rs`, `services/monitor_manager.rs` (0 `unsafe` in production code), and `ui/{tray_icon/,flyout/,osd/}`.
-  - `build.rs` compiles `../../../resources/app.rc` via `embed-resource`.
+  - `build.rs` compiles `../../../resources/app.rc` via `embed-resource` (resources are retained at repo root; original C++ sources were removed after porting and remain available in git history at commit `e5c1122`).
   - `[[bin]] test = false` because `main.rs` is a `#![windows_subsystem = "windows"]` GUI entry point; unit tests live in the `luma_tray` library target (`src/lib.rs`).
 
 ## Event Flow

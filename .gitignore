@@ -1,16 +1,7 @@
 # Build directories
 build/
 out/
-cmake-build-*/
 rust/target/
-
-# CMake
-CMakeCache.txt
-CMakeFiles/
-cmake_install.cmake
-install_manifest.txt
-CTestTestfile.cmake
-_deps/
 
 # Compiled binaries & object files
 *.obj
@@ -27,8 +18,6 @@ _deps/
 .vscode/
 *.user
 *.suo
-*.sln
-*.vcxproj*
 
 # OS
 Thumbs.db

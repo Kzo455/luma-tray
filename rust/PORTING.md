@@ -1,7 +1,8 @@
 # LumaTray Rust Port Guide
 
+> **Note:** The original C++ sources were removed from the tree after the port was completed; see git history (commit `e5c1122` on `master`) for the reference implementation.
+
 This directory contains the Rust port of LumaTray (originally C++20 Win32).
-All original C++ files under `src/`, `tests/`, `resources/`, `CMakeLists.txt`, `CMakePresets.json`, and `README.md` MUST remain untouched as the reference implementation.
 
 ## Toolchain & Build
 
