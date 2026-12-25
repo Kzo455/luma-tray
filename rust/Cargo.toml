@@ -13,6 +13,9 @@ name = "luma-tray"
 path = "src/main.rs"
 test = false
 
+[dependencies]
+windows-core = "0.101.0"
+
 [dependencies.windows]
 version = "0.101.0"
 features = [
