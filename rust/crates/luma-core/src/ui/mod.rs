@@ -1,3 +1,8 @@
-//! Pure UI layout math, hit-testing, and animation curves.
+//! Pure UI layout math, hit-testing, and wheel accumulation.
 //!
-//! Phase B owner: `domain-ui` will extract pure UI layout/animation logic here.
+//! Zero Win32 dependency — all logic here is cross-platform unit-testable.
+
+pub mod layout;
+pub mod wheel;
+
+pub use wheel::WheelDeltaAccumulator;
