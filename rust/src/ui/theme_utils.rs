@@ -18,7 +18,7 @@ const APPS_USE_LIGHT_THEME_VALUE: &str = "AppsUseLightTheme";
 const ACCENT_COLOR_VALUE: &str = "AccentColor";
 
 /// Fluent Blue fallback: RGB(0, 120, 212) = 0x00D47800 (COLORREF is 0x00BBGGRR).
-const FLUENT_BLUE_FALLBACK: COLORREF = COLORREF(0 | (120 << 8) | (212 << 16));
+const FLUENT_BLUE_FALLBACK: COLORREF = COLORREF((120 << 8) | (212 << 16));
 
 fn to_wide_null(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()

@@ -593,7 +593,7 @@ impl OsdState {
                         brush,
                     );
                     for i in 0..8 {
-                        let ang = i as f32 * 0.785_398_2;
+                        let ang = i as f32 * std::f32::consts::FRAC_PI_4;
                         let c = ang.cos();
                         let s = ang.sin();
                         rt.DrawLine(
@@ -670,7 +670,7 @@ impl OsdState {
                                 }
                             }
                         };
-                        draw_wave_arc(3.2, 0.785_398_2);
+                        draw_wave_arc(3.2, std::f32::consts::FRAC_PI_4);
                         if self.value >= 50 {
                             draw_wave_arc(6.0, 0.837_758_06);
                         }
