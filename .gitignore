@@ -2,6 +2,7 @@
 build/
 out/
 cmake-build-*/
+rust/target/
 
 # CMake
 CMakeCache.txt
