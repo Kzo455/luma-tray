@@ -1,9 +1,10 @@
 //! Safe Win32 Registry helpers for reading/writing HKCU/HKLM string and DWORD values.
 
-use windows::Win32::Foundation::ERROR_SUCCESS;
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_DWORD, REG_SZ, REG_VALUE_TYPE,
-    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, KEY_WRITE, REG_DWORD, REG_EXPAND_SZ,
+    REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegDeleteValueW, RegOpenKeyExW,
+    RegQueryValueExW, RegSetValueExW,
 };
 use windows::core::PCWSTR;
 
@@ -23,33 +24,50 @@ impl RegKey {
         Self::open(HKEY_CURRENT_USER, subkey, KEY_WRITE.0)
     }
 
+    pub fn open_hkcu_set_value(subkey: &str) -> Result<Self, PlatformError> {
+        Self::open(HKEY_CURRENT_USER, subkey, KEY_SET_VALUE.0)
+    }
+
     pub fn open(root: HKEY, subkey: &str, access: u32) -> Result<Self, PlatformError> {
         let subkey_w = to_wide_null(subkey);
+        // SAFETY: `subkey_w` is a valid NUL-terminated UTF-16 buffer.
+        unsafe { Self::open_pcwstr(root, PCWSTR(subkey_w.as_ptr()), access, subkey) }
+    }
+
+    /// Open a registry key using a pre-encoded NUL-terminated wide string (e.g. `w!(...)`).
+    ///
+    /// # Safety
+    /// `subkey` must be a valid NUL-terminated UTF-16 string pointer.
+    pub unsafe fn open_pcwstr(
+        root: HKEY,
+        subkey: PCWSTR,
+        access: u32,
+        label: &str,
+    ) -> Result<Self, PlatformError> {
         let mut hkey = HKEY::default();
-        // SAFETY: `subkey_w` is NUL-terminated and `hkey` is a valid out-pointer.
-        let status = unsafe {
-            RegOpenKeyExW(
-                root,
-                PCWSTR(subkey_w.as_ptr()),
-                Some(0),
-                windows::Win32::System::Registry::REG_SAM_FLAGS(access),
-                &mut hkey,
-            )
-        };
+        // SAFETY: Caller guarantees `subkey` is NUL-terminated and `hkey` is a valid out-pointer.
+        let status =
+            unsafe { RegOpenKeyExW(root, subkey, Some(0), REG_SAM_FLAGS(access), &mut hkey) };
         if status != ERROR_SUCCESS {
             return Err(PlatformError::Registry {
                 operation: "RegOpenKeyExW",
-                detail: format!("{subkey} (code {})", status.0),
+                detail: format!("{label} (code {})", status.0),
             });
         }
         Ok(Self(hkey))
     }
 
     pub fn get_string(&self, value_name: &str) -> Result<String, PlatformError> {
+        let (s, _) = self.get_string_with_type(value_name)?;
+        Ok(s)
+    }
+
+    /// Read a `REG_SZ` or `REG_EXPAND_SZ` value and report whether it was `REG_EXPAND_SZ`.
+    pub fn get_string_with_type(&self, value_name: &str) -> Result<(String, bool), PlatformError> {
         let name_w = to_wide_null(value_name);
         let mut reg_type = REG_VALUE_TYPE::default();
         let mut byte_len: u32 = 0;
-        // SAFETY: First call queries required buffer size.
+        // SAFETY: First call queries required buffer size with a null data pointer.
         let status = unsafe {
             RegQueryValueExW(
                 self.0,
@@ -60,15 +78,18 @@ impl RegKey {
                 Some(&mut byte_len),
             )
         };
-        if status != ERROR_SUCCESS || byte_len == 0 {
+        if status != ERROR_SUCCESS || (reg_type != REG_SZ && reg_type != REG_EXPAND_SZ) {
             return Err(PlatformError::Registry {
                 operation: "RegQueryValueExW",
                 detail: format!("{value_name} (code {})", status.0),
             });
         }
-        let u16_len = (byte_len as usize).div_ceil(2);
+        if byte_len <= 2 {
+            return Ok((String::new(), reg_type == REG_EXPAND_SZ));
+        }
+        let u16_len = (byte_len as usize).div_ceil(2) + 1;
         let mut buf = vec![0u16; u16_len];
-        // SAFETY: `buf` is sized for `byte_len` bytes.
+        // SAFETY: `buf` is allocated for at least `byte_len` bytes.
         let status = unsafe {
             RegQueryValueExW(
                 self.0,
@@ -79,25 +100,39 @@ impl RegKey {
                 Some(&mut byte_len),
             )
         };
-        if status != ERROR_SUCCESS {
+        if status != ERROR_SUCCESS || (reg_type != REG_SZ && reg_type != REG_EXPAND_SZ) {
             return Err(PlatformError::Registry {
                 operation: "RegQueryValueExW",
                 detail: format!("{value_name} (code {})", status.0),
             });
         }
-        Ok(from_wide_null(&buf))
+        let wchar_len = (byte_len as usize / 2).min(buf.len());
+        Ok((from_wide_null(&buf[..wchar_len]), reg_type == REG_EXPAND_SZ))
     }
 
     pub fn get_dword(&self, value_name: &str) -> Result<u32, PlatformError> {
         let name_w = to_wide_null(value_name);
+        // SAFETY: `name_w` is a valid NUL-terminated UTF-16 buffer.
+        unsafe { self.get_dword_pcwstr(PCWSTR(name_w.as_ptr()), value_name) }
+    }
+
+    /// Read a `REG_DWORD` value using a pre-encoded NUL-terminated wide name (e.g. `w!(...)`).
+    ///
+    /// # Safety
+    /// `value_name` must be a valid NUL-terminated UTF-16 string pointer.
+    pub unsafe fn get_dword_pcwstr(
+        &self,
+        value_name: PCWSTR,
+        label: &str,
+    ) -> Result<u32, PlatformError> {
         let mut reg_type = REG_VALUE_TYPE::default();
         let mut val: u32 = 0;
         let mut byte_len: u32 = std::mem::size_of::<u32>() as u32;
-        // SAFETY: `val` is a 4-byte stack buffer matching `byte_len`.
+        // SAFETY: `val` is a 4-byte stack buffer matching `byte_len`; caller guarantees `value_name` is NUL-terminated.
         let status = unsafe {
             RegQueryValueExW(
                 self.0,
-                PCWSTR(name_w.as_ptr()),
+                value_name,
                 None,
                 Some(&mut reg_type),
                 Some((&mut val as *mut u32).cast()),
@@ -107,7 +142,7 @@ impl RegKey {
         if status != ERROR_SUCCESS || reg_type != REG_DWORD {
             return Err(PlatformError::Registry {
                 operation: "RegQueryValueExW(DWORD)",
-                detail: format!("{value_name} (code {})", status.0),
+                detail: format!("{label} (code {})", status.0),
             });
         }
         Ok(val)
@@ -120,7 +155,15 @@ impl RegKey {
         let bytes =
             unsafe { std::slice::from_raw_parts(val_w.as_ptr().cast::<u8>(), val_w.len() * 2) };
         // SAFETY: `name_w` and `val_w` are NUL-terminated UTF-16 buffers.
-        let status = unsafe { RegSetValueExW(self.0, PCWSTR(name_w.as_ptr()), Some(0), REG_SZ, Some(bytes)) };
+        let status = unsafe {
+            RegSetValueExW(
+                self.0,
+                PCWSTR(name_w.as_ptr()),
+                Some(0),
+                REG_SZ,
+                Some(bytes),
+            )
+        };
         if status != ERROR_SUCCESS {
             return Err(PlatformError::Registry {
                 operation: "RegSetValueExW",
@@ -141,6 +184,21 @@ impl RegKey {
             });
         }
         Ok(())
+    }
+
+    /// Delete a value, treating `ERROR_FILE_NOT_FOUND` as success.
+    pub fn delete_value_if_exists(&self, value_name: &str) -> Result<(), PlatformError> {
+        let name_w = to_wide_null(value_name);
+        // SAFETY: `name_w` is NUL-terminated.
+        let status = unsafe { RegDeleteValueW(self.0, PCWSTR(name_w.as_ptr())) };
+        if status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND {
+            Ok(())
+        } else {
+            Err(PlatformError::Registry {
+                operation: "RegDeleteValueW",
+                detail: format!("{value_name} (code {})", status.0),
+            })
+        }
     }
 }
 
