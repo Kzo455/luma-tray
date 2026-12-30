@@ -159,7 +159,36 @@ impl fmt::Debug for TrayCallbacks {
     }
 }
 
-/// Win32 notification area icon, context menu host, and hover wheel tracker.
+/// Summary of a controllable display for the native Win32 tooltip and tray menu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrayMonitorSummary {
+    pub id: String,
+    pub name: String,
+    pub brightness: i32,
+    pub is_internal: bool,
+    pub locked: bool,
+}
+
+/// Format a concise multiline tooltip showing per-monitor brightness percentages.
+pub fn format_monitors_tooltip(monitors: &[TrayMonitorSummary]) -> String {
+    if monitors.is_empty() {
+        return "LumaTray (0 displays)".to_string();
+    }
+    let mut tip = String::from("LumaTray");
+    for m in monitors {
+        tip.push('\n');
+        tip.push_str(&m.name);
+        tip.push_str(": ");
+        tip.push_str(&m.brightness.clamp(0, 100).to_string());
+        tip.push('%');
+        if m.locked {
+            tip.push_str(" (Locked)");
+        }
+    }
+    tip
+}
+
+/// Win32 notification area icon, native context menu host, and hover wheel tracker.
 pub struct TrayIcon {
     pub(super) h_inst: HINSTANCE,
     pub(super) hwnd: HWND,
@@ -179,6 +208,7 @@ pub struct TrayIcon {
     pub(super) last_rect_query_ms: u64,
     pub(super) wheel_step: i32,
     pub(super) wheel_accumulator: WheelDeltaAccumulator,
+    pub(super) monitors: Vec<TrayMonitorSummary>,
 }
 
 impl fmt::Debug for TrayIcon {
@@ -233,7 +263,39 @@ impl TrayIcon {
             last_rect_query_ms: 0,
             wheel_step: WheelDeltaAccumulator::DEFAULT_STEP_PER_NOTCH,
             wheel_accumulator: WheelDeltaAccumulator::new(),
+            monitors: Vec::new(),
         }
+    }
+
+    /// Update the controllable monitor summaries shown in the tooltip and Win32 menu.
+    pub fn set_monitors(&mut self, monitors: Vec<TrayMonitorSummary>) {
+        let tip = format_monitors_tooltip(&monitors);
+        self.monitors = monitors;
+        self.update_tooltip(&tip);
+    }
+
+    /// Return the monitor ID corresponding to a menu submenu index, if valid.
+    pub fn monitor_id_at(&self, index: usize) -> Option<&str> {
+        self.monitors.get(index).map(|m| m.id.as_str())
+    }
+
+    /// Show the native Win32 context menu at the current cursor position.
+    pub fn show_menu_at_cursor(&mut self, cfg: &AppConfig, startup_enabled: bool) {
+        if self.in_context_menu {
+            return;
+        }
+        let mut pt = windows::Win32::Foundation::POINT::default();
+        // SAFETY: `pt` is valid writable memory.
+        unsafe {
+            let _ = GetCursorPos(&mut pt);
+        }
+        let effective_startup = self
+            .callbacks
+            .is_startup_enabled
+            .as_mut()
+            .map(|f| f())
+            .unwrap_or(startup_enabled);
+        self.show_context_menu(pt, cfg, effective_startup);
     }
 
     pub fn initialize(&mut self, h_inst: HINSTANCE, hwnd: HWND, callbacks: TrayCallbacks) -> bool {

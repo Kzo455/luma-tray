@@ -9,7 +9,6 @@ luma-core.workspace = true
 windows-core.workspace = true
 thiserror.workspace = true
 bitflags.workspace = true
-log.workspace = true
 
 [dependencies.windows]
 workspace = true

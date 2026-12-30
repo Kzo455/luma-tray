@@ -164,6 +164,26 @@ pub mod flyout {
         rects
     }
 
+    /// Compute per-row lock toggle pill rectangles in DIPs for `monitor_count` rows.
+    pub fn lock_button_rects(monitor_count: usize) -> Vec<RectF> {
+        let mut rects = Vec::with_capacity(monitor_count);
+        for i in 0..monitor_count {
+            let card_top = HEADER_HEIGHT_DIP + i as f32 * ROW_HEIGHT_DIP + 6.0;
+            rects.push(RectF::new(
+                WIDTH_DIP - 170.0,
+                card_top + 9.0,
+                WIDTH_DIP - 122.0,
+                card_top + 25.0,
+            ));
+        }
+        rects
+    }
+
+    /// Hit-test a DIP coordinate against the per-row lock toggle pill rectangles.
+    pub fn hit_test_lock_button(rects: &[RectF], dip_x: f32, dip_y: f32) -> Option<usize> {
+        rects.iter().position(|r| r.contains(dip_x, dip_y))
+    }
+
     /// Hit-test a DIP coordinate against the slider hit rectangles.
     pub fn hit_test_slider(rects: &[RectF], dip_x: f32, dip_y: f32) -> Option<usize> {
         rects.iter().position(|r| r.contains(dip_x, dip_y))
@@ -304,6 +324,18 @@ mod tests {
             Some(1)
         );
         assert_eq!(flyout::hit_test_slider(&rects, 10.0, 10.0), None);
+
+        let lock_rects = flyout::lock_button_rects(2);
+        assert_eq!(lock_rects.len(), 2);
+        assert_eq!(
+            flyout::hit_test_lock_button(&lock_rects, 210.0, 52.0 + 6.0 + 16.0),
+            Some(0)
+        );
+        assert_eq!(
+            flyout::hit_test_lock_button(&lock_rects, 210.0, 52.0 + 72.0 + 6.0 + 16.0),
+            Some(1)
+        );
+        assert_eq!(flyout::hit_test_lock_button(&lock_rects, 50.0, 70.0), None);
 
         assert_eq!(flyout::hit_test_slider_row_fallback(10.0, 3), None);
         assert_eq!(flyout::hit_test_slider_row_fallback(75.0, 3), Some(0));

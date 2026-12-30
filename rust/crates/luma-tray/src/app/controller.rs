@@ -46,7 +46,6 @@ use windows::core::PCWSTR;
 
 use crate::services::monitor_manager::MonitorManager;
 use crate::ui::flyout::{FlyoutCallbacks, FlyoutWindow};
-use crate::ui::osd::OsdWindow;
 use crate::ui::tray_icon::{TrayCallbacks, TrayIcon, WheelDeltaAccumulator};
 
 use super::events::{AppEvent, EventReceiver, EventSender, WM_APP_EVENT_WAKE, event_channel};
@@ -72,7 +71,6 @@ pub struct AppController {
     d2d_factory: Option<ID2D1Factory>,
     dwrite_factory: Option<IDWriteFactory>,
     pub(crate) flyout: FlyoutWindow,
-    pub(crate) osd: OsdWindow,
     pub(crate) audio: AudioController,
     pub(crate) hid: HidListener,
     pub(crate) mouse_hook: GlobalMouseHook,
@@ -123,7 +121,6 @@ impl AppController {
             d2d_factory: None,
             dwrite_factory: None,
             flyout: FlyoutWindow::new(),
-            osd: OsdWindow::new(),
             audio: AudioController::new(),
             hid: HidListener::new(),
             mouse_hook: GlobalMouseHook::new(),
@@ -212,6 +209,7 @@ impl AppController {
         self.event_rx = Some(rx);
 
         let tx_set_bright = tx.clone();
+        let tx_toggle_lock = tx.clone();
         let tx_sync_all = tx.clone();
         let tx_toggle_sync = tx.clone();
         let tx_refresh = tx.clone();
@@ -220,6 +218,11 @@ impl AppController {
                 tx_set_bright.send(AppEvent::SetMonitorBrightness {
                     monitor_id: id.to_string(),
                     value: val,
+                });
+            })),
+            on_toggle_monitor_lock: Some(Box::new(move |id: &str| {
+                tx_toggle_lock.send(AppEvent::ToggleMonitorLock {
+                    monitor_id: id.to_string(),
                 });
             })),
             on_sync_all: Some(Box::new(move || {
@@ -256,9 +259,6 @@ impl AppController {
         if !self
             .flyout
             .initialize(h_inst, flyout_cb, Some(&d2d_factory), Some(&dwrite_factory))
-            || !self
-                .osd
-                .initialize(h_inst, Some(&d2d_factory), Some(&dwrite_factory))
         {
             self.shutdown();
             return false;
@@ -350,23 +350,10 @@ impl AppController {
             self.host_hwnd,
             &self.config,
             Box::new(move |act: &HidTriggeredAction| {
-                // Compute signed delta here so `AppEvent::HidAction` remains `luma_core`-typed.
-                let delta = if act.step_override > 0 {
-                    match act.action {
-                        luma_platform::types::HidAction::BrightnessUp => act.step_override,
-                        luma_platform::types::HidAction::BrightnessDown => -act.step_override,
-                        _ => 0,
-                    }
-                } else {
-                    match act.action {
-                        luma_platform::types::HidAction::BrightnessUp => 1,
-                        luma_platform::types::HidAction::BrightnessDown => -1,
-                        _ => 0,
-                    }
-                };
-                if act.is_absolute || delta != 0 {
+                if act.is_absolute || act.action != luma_platform::types::HidAction::None {
                     tx_hid.send(AppEvent::HidAction {
-                        delta,
+                        action: act.action,
+                        step_override: act.step_override,
                         is_absolute: act.is_absolute,
                         value: act.absolute_value,
                     });
@@ -408,7 +395,6 @@ impl AppController {
         self.power.shutdown();
         self.tray.shutdown();
         self.flyout.shutdown();
-        self.osd.shutdown();
         self.dwrite_factory = None;
         self.d2d_factory = None;
         self.monitor_manager.stop();
@@ -455,6 +441,9 @@ impl AppController {
             AppEvent::SetMonitorBrightness { monitor_id, value } => {
                 self.set_monitor_brightness(&monitor_id, value);
             }
+            AppEvent::ToggleMonitorLock { monitor_id } => {
+                self.toggle_monitor_lock(&monitor_id);
+            }
             AppEvent::SyncAllMonitors => self.sync_all_monitors(),
             AppEvent::SetSyncMode { mode } => self.set_sync_mode(mode),
             AppEvent::ToggleSyncMode => self.toggle_sync_mode(),
@@ -472,10 +461,11 @@ impl AppController {
             AppEvent::MouseLatencyFlush => self.mouse_hook.flush_latency_logs(),
             AppEvent::AudioEndpointChanged => self.audio.handle_endpoint_changed_message(),
             AppEvent::HidAction {
-                delta,
+                action,
+                step_override,
                 is_absolute,
                 value,
-            } => self.handle_hid_action(delta, is_absolute, value),
+            } => self.handle_hid_action(action, step_override, is_absolute, value),
             AppEvent::InternalPowerBrightness { percent } => {
                 self.handle_internal_power_brightness(percent);
             }
@@ -484,7 +474,6 @@ impl AppController {
             AppEvent::ThemeChanged => {
                 self.tray.update_theme_icon();
                 self.flyout.on_theme_changed();
-                self.osd.on_theme_changed();
             }
             AppEvent::RequestElevate => self.handle_request_elevate(),
             // SAFETY: Posts WM_QUIT on the UI thread to exit the message loop cleanly.
@@ -652,7 +641,6 @@ impl AppController {
             }
             WM_DWMCOLORIZATIONCOLORCHANGED => {
                 self.flyout.on_theme_changed();
-                self.osd.on_theme_changed();
                 LRESULT(0)
             }
             WM_QUERYENDSESSION => LRESULT(1),

@@ -68,10 +68,13 @@ fn get_wheel_delta_wparam(wp: WPARAM) -> i32 {
 
 /// Callback invoked when a monitor's brightness slider changes.
 pub type SetBrightnessCallback = Box<dyn FnMut(&str, i32)>;
+/// Callback invoked when a monitor's lock toggle pill is clicked.
+pub type ToggleLockCallback = Box<dyn FnMut(&str)>;
 
 #[derive(Default)]
 pub struct FlyoutCallbacks {
     pub on_set_monitor_brightness: Option<SetBrightnessCallback>,
+    pub on_toggle_monitor_lock: Option<ToggleLockCallback>,
     pub on_sync_all: Option<Box<dyn FnMut()>>,
     pub on_toggle_sync_mode: Option<Box<dyn FnMut()>>,
     pub on_refresh_monitors: Option<Box<dyn FnMut()>>,
@@ -83,6 +86,10 @@ impl fmt::Debug for FlyoutCallbacks {
             .field(
                 "on_set_monitor_brightness",
                 &self.on_set_monitor_brightness.is_some(),
+            )
+            .field(
+                "on_toggle_monitor_lock",
+                &self.on_toggle_monitor_lock.is_some(),
             )
             .field("on_sync_all", &self.on_sync_all.is_some())
             .field("on_toggle_sync_mode", &self.on_toggle_sync_mode.is_some())
@@ -103,12 +110,14 @@ struct FlyoutState {
     config: AppConfig,
 
     slider_hit_rects: Vec<RectF>,
+    lock_button_rects: Vec<RectF>,
 
     dragging_slider_idx: i32,
     dragging_monitor_id: String,
     last_layout_row_count: i32,
     last_layout_dpi: u32,
     hovered_slider_idx: i32,
+    hovered_lock_idx: i32,
     hovered_button: FlyoutButton,
     last_wheel_slider_idx: i32,
     wheel_accumulator: WheelDeltaAccumulator,
@@ -133,11 +142,13 @@ impl Default for FlyoutState {
             controllable_monitors: Vec::new(),
             config: AppConfig::default(),
             slider_hit_rects: Vec::new(),
+            lock_button_rects: Vec::new(),
             dragging_slider_idx: -1,
             dragging_monitor_id: String::new(),
             last_layout_row_count: -2,
             last_layout_dpi: 0,
             hovered_slider_idx: -1,
+            hovered_lock_idx: -1,
             hovered_button: FlyoutButton::None,
             last_wheel_slider_idx: -1,
             wheel_accumulator: WheelDeltaAccumulator::new(),
@@ -404,6 +415,9 @@ impl FlyoutState {
         if self.hovered_slider_idx >= self.controllable_monitors.len() as i32 {
             self.hovered_slider_idx = -1;
         }
+        if self.hovered_lock_idx >= self.controllable_monitors.len() as i32 {
+            self.hovered_lock_idx = -1;
+        }
         self.recalc_layout(None, true, false);
         if self.is_visible() {
             // SAFETY: Valid visible window handle.
@@ -472,6 +486,7 @@ impl FlyoutState {
 
         let monitor_count = self.controllable_monitors.len();
         self.slider_hit_rects = layout::slider_hit_rects(monitor_count);
+        self.lock_button_rects = layout::lock_button_rects(monitor_count);
 
         if query_window_dpi {
             // SAFETY: Valid window handle.
@@ -633,6 +648,15 @@ impl FlyoutState {
         }
     }
 
+    fn invoke_toggle_monitor_lock(&mut self, id: &str) {
+        if let Some(mut cb) = self.callbacks.on_toggle_monitor_lock.take() {
+            cb(id);
+            if self.callbacks.on_toggle_monitor_lock.is_none() {
+                self.callbacks.on_toggle_monitor_lock = Some(cb);
+            }
+        }
+    }
+
     fn invoke_toggle_sync_mode(&mut self) {
         if let Some(mut cb) = self.callbacks.on_toggle_sync_mode.take() {
             cb();
@@ -716,10 +740,26 @@ impl WindowHandler for FlyoutState {
                     FlyoutButton::None => {}
                 }
 
+                if let Some(idx) =
+                    layout::hit_test_lock_button(&self.lock_button_rects, dip_x, dip_y)
+                    && idx < self.controllable_monitors.len()
+                {
+                    let mon_id = self.controllable_monitors[idx].id.clone();
+                    self.invoke_toggle_monitor_lock(&mon_id);
+                    // SAFETY: Valid window handle.
+                    unsafe {
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
+                    return LRESULT(0);
+                }
+
                 if let Some(idx) = layout::hit_test_slider(&self.slider_hit_rects, dip_x, dip_y)
                     && idx < self.controllable_monitors.len()
                 {
                     let mon_id = self.controllable_monitors[idx].id.clone();
+                    if self.config.is_monitor_locked(&mon_id) {
+                        return LRESULT(0);
+                    }
                     self.dragging_slider_idx = idx as i32;
                     self.dragging_monitor_id = mon_id.clone();
                     // SAFETY: Valid window handle owned by this `FlyoutState`.
@@ -756,14 +796,20 @@ impl WindowHandler for FlyoutState {
 
                 let new_hover_btn =
                     layout::hit_test_button(dip_x, dip_y, self.controllable_monitors.is_empty());
+                let new_hover_lock =
+                    layout::hit_test_lock_button(&self.lock_button_rects, dip_x, dip_y)
+                        .map(|i| i as i32)
+                        .unwrap_or(-1);
                 let new_hover_slider =
                     layout::hit_test_slider(&self.slider_hit_rects, dip_x, dip_y)
                         .map(|i| i as i32)
                         .unwrap_or(-1);
                 if new_hover_btn != self.hovered_button
+                    || new_hover_lock != self.hovered_lock_idx
                     || new_hover_slider != self.hovered_slider_idx
                 {
                     self.hovered_button = new_hover_btn;
+                    self.hovered_lock_idx = new_hover_lock;
                     self.hovered_slider_idx = new_hover_slider;
                     let mut tme = TRACKMOUSEEVENT {
                         cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
@@ -781,6 +827,7 @@ impl WindowHandler for FlyoutState {
             }
             WM_MOUSELEAVE => {
                 self.hovered_button = FlyoutButton::None;
+                self.hovered_lock_idx = -1;
                 self.hovered_slider_idx = -1;
                 // SAFETY: Valid window handle.
                 unsafe {
@@ -841,9 +888,11 @@ impl WindowHandler for FlyoutState {
                         .accumulate(wheel_delta, step_per_notch);
                     if delta != 0 {
                         let mon = &self.controllable_monitors[idx];
-                        let mon_id = mon.id.clone();
-                        let next = clamp_brightness(mon.brightness + delta, 0, 100);
-                        self.invoke_set_monitor_brightness(&mon_id, next);
+                        if !self.config.is_monitor_locked(&mon.id) {
+                            let mon_id = mon.id.clone();
+                            let next = clamp_brightness(mon.brightness + delta, 0, 100);
+                            self.invoke_set_monitor_brightness(&mon_id, next);
+                        }
                     }
                 }
                 LRESULT(0)

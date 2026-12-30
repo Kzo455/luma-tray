@@ -245,3 +245,28 @@ fn test_tray_hover_hook_and_raw_mouse_fallback() {
         let _ = UnregisterClassW(PCWSTR(cls.as_ptr()), Some(h_inst));
     }
 }
+
+#[test]
+fn test_format_monitors_tooltip() {
+    assert_eq!(super::format_monitors_tooltip(&[]), "LumaTray (0 displays)");
+    let mons = vec![
+        super::TrayMonitorSummary {
+            id: "A".into(),
+            name: "24B36XE".into(),
+            brightness: 70,
+            is_internal: false,
+            locked: false,
+        },
+        super::TrayMonitorSummary {
+            id: "B".into(),
+            name: "RTK2555".into(),
+            brightness: 120,
+            is_internal: false,
+            locked: true,
+        },
+    ];
+    assert_eq!(
+        super::format_monitors_tooltip(&mons),
+        "LumaTray\n24B36XE: 70%\nRTK2555: 100% (Locked)"
+    );
+}

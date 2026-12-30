@@ -23,6 +23,23 @@ pub mod menu_id {
     pub const IDM_RUN_AS_ADMIN: u32 = 2011;
     pub const IDM_RELOAD_CONFIG: u32 = 2014;
 
+    pub const IDM_OPEN_DISPLAY_SETTINGS: u32 = 2020;
+    pub const IDM_OPEN_SOUND_SETTINGS: u32 = 2021;
+    pub const IDM_OPEN_VOLUME_MIXER: u32 = 2022;
+    pub const IDM_SYNC_ALL_MONITORS: u32 = 2023;
+
+    pub const IDM_MONITOR_BASE: u32 = 2200;
+    pub const MONITOR_ID_STRIDE: u32 = 8;
+    pub const MAX_MENU_MONITORS: usize = 16;
+    pub const MONITOR_OFFSET_DEC10: u32 = 0;
+    pub const MONITOR_OFFSET_INC10: u32 = 1;
+    pub const MONITOR_OFFSET_SET_0: u32 = 2;
+    pub const MONITOR_OFFSET_SET_25: u32 = 3;
+    pub const MONITOR_OFFSET_SET_50: u32 = 4;
+    pub const MONITOR_OFFSET_SET_75: u32 = 5;
+    pub const MONITOR_OFFSET_SET_100: u32 = 6;
+    pub const MONITOR_OFFSET_TOGGLE_LOCK: u32 = 7;
+
     pub const IDM_MOUSE_BRIGHTNESS_NONE: u32 = 2100;
     pub const IDM_MOUSE_BRIGHTNESS_X1: u32 = 2101;
     pub const IDM_MOUSE_BRIGHTNESS_X2: u32 = 2102;
@@ -111,6 +128,21 @@ pub enum MenuAction {
     OpenInspectorLog,
     OpenConfig,
     ReloadAndRefresh,
+    OpenDisplaySettings,
+    OpenSoundSettings,
+    OpenVolumeMixer,
+    SyncAllMonitors,
+    AdjustMonitorBrightness {
+        index: usize,
+        delta: i32,
+    },
+    SetMonitorBrightness {
+        index: usize,
+        percent: i32,
+    },
+    ToggleMonitorLock {
+        index: usize,
+    },
     ToggleStartup,
     RunAsAdmin,
     Exit,
@@ -307,6 +339,31 @@ pub fn classify_menu_command(id: u32) -> Option<MenuAction> {
         IDM_OPEN_INSPECTOR_LOG => MenuAction::OpenInspectorLog,
         IDM_OPEN_CONFIG => MenuAction::OpenConfig,
         IDM_RELOAD_CONFIG | IDM_REFRESH_MONITORS => MenuAction::ReloadAndRefresh,
+        IDM_OPEN_DISPLAY_SETTINGS => MenuAction::OpenDisplaySettings,
+        IDM_OPEN_SOUND_SETTINGS => MenuAction::OpenSoundSettings,
+        IDM_OPEN_VOLUME_MIXER => MenuAction::OpenVolumeMixer,
+        IDM_SYNC_ALL_MONITORS => MenuAction::SyncAllMonitors,
+        id if (IDM_MONITOR_BASE
+            ..IDM_MONITOR_BASE + (MAX_MENU_MONITORS as u32) * MONITOR_ID_STRIDE)
+            .contains(&id) =>
+        {
+            let rel = id - IDM_MONITOR_BASE;
+            let index = (rel / MONITOR_ID_STRIDE) as usize;
+            match rel % MONITOR_ID_STRIDE {
+                MONITOR_OFFSET_DEC10 => MenuAction::AdjustMonitorBrightness { index, delta: -10 },
+                MONITOR_OFFSET_INC10 => MenuAction::AdjustMonitorBrightness { index, delta: 10 },
+                MONITOR_OFFSET_SET_0 => MenuAction::SetMonitorBrightness { index, percent: 0 },
+                MONITOR_OFFSET_SET_25 => MenuAction::SetMonitorBrightness { index, percent: 25 },
+                MONITOR_OFFSET_SET_50 => MenuAction::SetMonitorBrightness { index, percent: 50 },
+                MONITOR_OFFSET_SET_75 => MenuAction::SetMonitorBrightness { index, percent: 75 },
+                MONITOR_OFFSET_SET_100 => MenuAction::SetMonitorBrightness {
+                    index,
+                    percent: 100,
+                },
+                MONITOR_OFFSET_TOGGLE_LOCK => MenuAction::ToggleMonitorLock { index },
+                _ => return None,
+            }
+        }
         IDM_TOGGLE_STARTUP => MenuAction::ToggleStartup,
         IDM_RUN_AS_ADMIN => MenuAction::RunAsAdmin,
         IDM_EXIT => MenuAction::Exit,
@@ -356,6 +413,48 @@ mod tests {
         assert_eq!(
             classify_menu_command(menu_id::IDM_EXIT),
             Some(MenuAction::Exit)
+        );
+        assert_eq!(
+            classify_menu_command(menu_id::IDM_OPEN_DISPLAY_SETTINGS),
+            Some(MenuAction::OpenDisplaySettings)
+        );
+        assert_eq!(
+            classify_menu_command(menu_id::IDM_OPEN_SOUND_SETTINGS),
+            Some(MenuAction::OpenSoundSettings)
+        );
+        assert_eq!(
+            classify_menu_command(menu_id::IDM_OPEN_VOLUME_MIXER),
+            Some(MenuAction::OpenVolumeMixer)
+        );
+        assert_eq!(
+            classify_menu_command(menu_id::IDM_SYNC_ALL_MONITORS),
+            Some(MenuAction::SyncAllMonitors)
+        );
+        let base_m1 = menu_id::IDM_MONITOR_BASE + menu_id::MONITOR_ID_STRIDE;
+        assert_eq!(
+            classify_menu_command(base_m1 + menu_id::MONITOR_OFFSET_DEC10),
+            Some(MenuAction::AdjustMonitorBrightness {
+                index: 1,
+                delta: -10
+            })
+        );
+        assert_eq!(
+            classify_menu_command(base_m1 + menu_id::MONITOR_OFFSET_SET_75),
+            Some(MenuAction::SetMonitorBrightness {
+                index: 1,
+                percent: 75
+            })
+        );
+        assert_eq!(
+            classify_menu_command(base_m1 + menu_id::MONITOR_OFFSET_TOGGLE_LOCK),
+            Some(MenuAction::ToggleMonitorLock { index: 1 })
+        );
+        assert_eq!(
+            classify_menu_command(
+                menu_id::IDM_MONITOR_BASE
+                    + (menu_id::MAX_MENU_MONITORS as u32) * menu_id::MONITOR_ID_STRIDE
+            ),
+            None
         );
     }
 }

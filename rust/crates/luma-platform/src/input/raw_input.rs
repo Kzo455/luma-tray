@@ -137,28 +137,46 @@ pub(crate) fn read_raw_input_bytes<'a>(
 }
 
 /// Validates and extracts the HID packet header from a raw input byte slice.
+///
+/// Only requires enough bytes for `RAWINPUTHEADER` and the `RAWHID` prefix
+/// (`dwSizeHid`, `dwCount`, and `count * report_size` payload bytes), rather
+/// than the full `size_of::<RAWINPUT>()` (48 bytes on x64 due to `RAWMOUSE`),
+/// because typical Consumer Control HID reports are only 33–40 bytes total.
 pub(crate) fn parse_hid_header(buf_slice: &[u8]) -> Option<HidPacketHeader> {
-    if buf_slice.len() < size_of::<RAWINPUT>() {
+    const HEADER_SIZE: usize = size_of::<RAWINPUTHEADER>();
+    const SIZE_HID_OFF: usize = std::mem::offset_of!(RAWINPUT, data.hid.dwSizeHid);
+    const COUNT_OFF: usize = std::mem::offset_of!(RAWINPUT, data.hid.dwCount);
+    const RAW_DATA_OFF: usize = std::mem::offset_of!(RAWINPUT, data.hid.bRawData);
+
+    if buf_slice.len() < HEADER_SIZE {
         return None;
     }
-    let buf_base = buf_slice.as_ptr() as usize;
-    // SAFETY: `buf_slice` is at least `size_of::<RAWINPUT>()` bytes and comes from either
-    // `AlignedStackBuf` (align 8) or `Vec<u64>` (align 8), satisfying `RAWINPUT` alignment.
-    let raw = unsafe { &*(buf_slice.as_ptr() as *const RAWINPUT) };
-    if raw.header.dwType != RIM_TYPEHID.0 {
+    // SAFETY: `buf_slice` has at least `size_of::<RAWINPUTHEADER>()` bytes;
+    // `read_unaligned` avoids any alignment precondition on the slice pointer.
+    let header = unsafe { std::ptr::read_unaligned(buf_slice.as_ptr() as *const RAWINPUTHEADER) };
+    if header.dwType != RIM_TYPEHID.0 {
         return None;
     }
-    // SAFETY: `raw.header.dwType == RIM_TYPEHID.0`, so the `hid` union variant is active.
-    let hid = unsafe { &raw.data.hid };
-    if hid.dwSizeHid == 0 {
+    if buf_slice.len() < RAW_DATA_OFF {
         return None;
     }
-    let raw_data_offset = (hid.bRawData.as_ptr() as usize).saturating_sub(buf_base);
+    let size_hid_bytes: [u8; 4] = buf_slice[SIZE_HID_OFF..SIZE_HID_OFF + 4].try_into().ok()?;
+    let count_bytes: [u8; 4] = buf_slice[COUNT_OFF..COUNT_OFF + 4].try_into().ok()?;
+    let report_size = u32::from_ne_bytes(size_hid_bytes);
+    let count = u32::from_ne_bytes(count_bytes);
+    if report_size == 0 || count == 0 {
+        return None;
+    }
+    let payload_len = (report_size as usize).checked_mul(count as usize)?;
+    let total_needed = RAW_DATA_OFF.checked_add(payload_len)?;
+    if buf_slice.len() < total_needed {
+        return None;
+    }
     Some(HidPacketHeader {
-        h_device: raw.header.hDevice,
-        count: hid.dwCount,
-        report_size: hid.dwSizeHid,
-        raw_data_offset,
+        h_device: header.hDevice,
+        count,
+        report_size,
+        raw_data_offset: RAW_DATA_OFF,
     })
 }
 
@@ -622,4 +640,73 @@ pub(crate) fn extract_hid_events(
     }
 
     (rep_id, includes_button_state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::UI::Input::RIM_TYPEMOUSE;
+
+    fn make_raw_hid_packet(dw_type: u32, report_size: u32, count: u32, payload: &[u8]) -> Vec<u8> {
+        let raw_data_off = std::mem::offset_of!(RAWINPUT, data.hid.bRawData);
+        let size_hid_off = std::mem::offset_of!(RAWINPUT, data.hid.dwSizeHid);
+        let count_off = std::mem::offset_of!(RAWINPUT, data.hid.dwCount);
+        let mut buf = vec![0u8; raw_data_off + payload.len()];
+        let header = RAWINPUTHEADER {
+            dwType: dw_type,
+            dwSize: buf.len() as u32,
+            hDevice: HANDLE(0x1234 as *mut c_void),
+            wParam: windows::Win32::Foundation::WPARAM(0),
+        };
+        // SAFETY: `buf` is sized >= `size_of::<RAWINPUTHEADER>()` and we write raw bytes.
+        unsafe {
+            std::ptr::write_unaligned(buf.as_mut_ptr() as *mut RAWINPUTHEADER, header);
+        }
+        buf[size_hid_off..size_hid_off + 4].copy_from_slice(&report_size.to_ne_bytes());
+        buf[count_off..count_off + 4].copy_from_slice(&count.to_ne_bytes());
+        buf[raw_data_off..].copy_from_slice(payload);
+        buf
+    }
+
+    #[test]
+    fn parse_hid_header_accepts_short_consumer_control_packets() {
+        // 1-byte report (33 bytes total < 48-byte sizeof(RAWINPUT) on x64)
+        let pkt_1b = make_raw_hid_packet(RIM_TYPEHID.0, 1, 1, &[0x01]);
+        assert!(pkt_1b.len() < size_of::<RAWINPUT>());
+        let h1 = parse_hid_header(&pkt_1b).expect("1-byte HID report must parse");
+        assert_eq!(h1.report_size, 1);
+        assert_eq!(h1.count, 1);
+        assert_eq!(pkt_1b[h1.raw_data_offset], 0x01);
+
+        // 2-byte Consumer Control report (34 bytes total)
+        let pkt_2b = make_raw_hid_packet(RIM_TYPEHID.0, 2, 1, &[0x6F, 0x00]);
+        let h2 = parse_hid_header(&pkt_2b).expect("2-byte HID report must parse");
+        assert_eq!(h2.report_size, 2);
+        assert_eq!(h2.count, 1);
+
+        // Multi-report 8-byte packet (40 bytes total)
+        let pkt_8b = make_raw_hid_packet(RIM_TYPEHID.0, 4, 2, &[1, 2, 3, 4, 5, 6, 7, 8]);
+        let h8 = parse_hid_header(&pkt_8b).expect("2x4-byte HID report must parse");
+        assert_eq!(h8.report_size, 4);
+        assert_eq!(h8.count, 2);
+    }
+
+    #[test]
+    fn parse_hid_header_rejects_invalid_and_truncated_packets() {
+        assert!(parse_hid_header(&[]).is_none());
+        assert!(parse_hid_header(&[0u8; 23]).is_none());
+        assert!(parse_hid_header(&[0u8; 31]).is_none());
+
+        // Non-HID packet
+        let mouse_pkt = make_raw_hid_packet(RIM_TYPEMOUSE.0, 2, 1, &[0x00, 0x00]);
+        assert!(parse_hid_header(&mouse_pkt).is_none());
+
+        // Zero report size or zero count
+        assert!(parse_hid_header(&make_raw_hid_packet(RIM_TYPEHID.0, 0, 1, &[])).is_none());
+        assert!(parse_hid_header(&make_raw_hid_packet(RIM_TYPEHID.0, 2, 0, &[])).is_none());
+
+        // Truncated payload (header claims 2x4 = 8 bytes, only 4 provided)
+        let truncated = make_raw_hid_packet(RIM_TYPEHID.0, 4, 2, &[1, 2, 3, 4]);
+        assert!(parse_hid_header(&truncated).is_none());
+    }
 }

@@ -73,12 +73,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
-name = "log"
-version = "0.4.35"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
-
-[[package]]
 name = "luma-core"
 version = "1.0.0"
 dependencies = [
@@ -91,7 +85,6 @@ name = "luma-platform"
 version = "1.0.0"
 dependencies = [
  "bitflags",
- "log",
  "luma-core",
  "thiserror",
  "windows",
@@ -103,7 +96,6 @@ name = "luma-tray"
 version = "1.0.0"
 dependencies = [
  "embed-resource",
- "log",
  "luma-core",
  "luma-platform",
  "windows",

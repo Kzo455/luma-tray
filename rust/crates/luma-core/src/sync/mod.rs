@@ -126,19 +126,43 @@ impl SyncEngine {
             .find(|m| m.is_internal && m.supports_brightness)
     }
 
+    fn is_locked(&self, monitor_id: &str) -> bool {
+        self.config.is_monitor_locked(monitor_id)
+    }
+
     fn compute_reference_brightness(&self) -> i32 {
-        if let Some(internal) = self.find_internal_monitor() {
+        if let Some(internal) = self.find_internal_monitor()
+            && !self.is_locked(&internal.id)
+        {
             return internal.brightness;
         }
         let mut sum = 0i32;
         let mut count = 0i32;
         for m in &self.monitors {
-            if m.supports_brightness {
+            if m.supports_brightness && !self.is_locked(&m.id) {
                 sum += m.brightness;
                 count += 1;
             }
         }
-        if count > 0 { sum / count } else { 50 }
+        if count > 0 {
+            return sum / count;
+        }
+        if let Some(internal) = self.find_internal_monitor() {
+            return internal.brightness;
+        }
+        let mut all_sum = 0i32;
+        let mut all_count = 0i32;
+        for m in &self.monitors {
+            if m.supports_brightness {
+                all_sum += m.brightness;
+                all_count += 1;
+            }
+        }
+        if all_count > 0 {
+            all_sum / all_count
+        } else {
+            50
+        }
     }
 
     pub fn handle_hid_action_with_clock<C: Clock>(
@@ -186,8 +210,9 @@ impl SyncEngine {
             // do not step internal or external monitors a second time.
             if self.config.sync_mode == SyncMode::Absolute && self.last_internal_brightness >= 0 {
                 let target = clamp_brightness(self.last_internal_brightness, 0, 100);
+                let locked_ids = &self.config.locked_monitors;
                 for m in &mut self.monitors {
-                    if !m.supports_brightness || m.is_internal {
+                    if !m.supports_brightness || m.is_internal || locked_ids.contains(&m.id) {
                         continue;
                     }
                     let clamped = Self::clamp_for_monitor(m, target);
@@ -204,10 +229,11 @@ impl SyncEngine {
                 result.should_show_osd = self.config.show_osd;
                 return result;
             } else {
+                let locked_ids = &self.config.locked_monitors;
                 let mut sum = 0i32;
                 let mut count = 0i32;
                 for m in &self.monitors {
-                    if !m.supports_brightness || m.is_internal {
+                    if !m.supports_brightness || m.is_internal || locked_ids.contains(&m.id) {
                         continue;
                     }
                     sum += m.brightness;
@@ -228,12 +254,13 @@ impl SyncEngine {
         if self.config.sync_mode == SyncMode::Absolute {
             let ref_val = self.compute_reference_brightness();
             let target = clamp_brightness(ref_val + delta, 0, 100);
+            let locked_ids = &self.config.locked_monitors;
             let mut sum = 0i32;
             let mut count = 0i32;
             let mut has_internal = false;
             let mut internal_clamped = target;
             for m in &mut self.monitors {
-                if !m.supports_brightness {
+                if !m.supports_brightness || locked_ids.contains(&m.id) {
                     continue;
                 }
                 let clamped = Self::clamp_for_monitor(m, target);
@@ -262,10 +289,12 @@ impl SyncEngine {
                 result.should_show_osd = self.config.show_osd;
             }
         } else {
+            let locked_ids = &self.config.locked_monitors;
             let mut sum = 0i32;
             let mut count = 0i32;
+            let mut has_unlocked_internal = false;
             for m in &mut self.monitors {
-                if !m.supports_brightness {
+                if !m.supports_brightness || locked_ids.contains(&m.id) {
                     continue;
                 }
                 let clamped = Self::clamp_for_monitor(m, m.brightness + delta);
@@ -276,6 +305,7 @@ impl SyncEngine {
                     backend: m.backend,
                 });
                 if m.is_internal {
+                    has_unlocked_internal = true;
                     self.last_internal_brightness = clamped;
                     self.expected_internal_brightness = clamped;
                     self.ignore_internal_until_ms = now_ms + Self::ANTI_LOOP_WINDOW_MS;
@@ -284,7 +314,7 @@ impl SyncEngine {
                 count += 1;
             }
             if count > 0 {
-                result.osd_brightness = if self.last_internal_brightness >= 0 {
+                result.osd_brightness = if has_unlocked_internal {
                     self.last_internal_brightness
                 } else {
                     sum / count
@@ -311,12 +341,13 @@ impl SyncEngine {
         if self.config.sync_mode == SyncMode::Absolute {
             let ref_val = self.compute_reference_brightness();
             let target = clamp_brightness(ref_val + delta, 0, 100);
+            let locked_ids = &self.config.locked_monitors;
             let mut sum = 0i32;
             let mut count = 0i32;
             let mut has_internal = false;
             let mut internal_clamped = target;
             for m in &mut self.monitors {
-                if !m.supports_brightness {
+                if !m.supports_brightness || locked_ids.contains(&m.id) {
                     continue;
                 }
                 let clamped = Self::clamp_for_monitor(m, target);
@@ -350,12 +381,13 @@ impl SyncEngine {
                 result.should_show_osd = self.config.show_osd;
             }
         } else {
+            let locked_ids = &self.config.locked_monitors;
             let mut sum = 0i32;
             let mut count = 0i32;
             let mut has_internal = false;
             let mut internal_clamped = 0i32;
             for m in &mut self.monitors {
-                if !m.supports_brightness {
+                if !m.supports_brightness || locked_ids.contains(&m.id) {
                     continue;
                 }
                 let clamped = Self::clamp_for_monitor(m, m.brightness + delta);
@@ -429,12 +461,16 @@ impl SyncEngine {
         self.last_power_event_ms = now_ms;
         self.last_power_delta = delta;
 
+        let locked_ids = &self.config.locked_monitors;
         for m in &mut self.monitors {
             if !m.supports_brightness {
                 continue;
             }
             if m.is_internal {
                 m.brightness = new_pct;
+                continue;
+            }
+            if locked_ids.contains(&m.id) {
                 continue;
             }
 
@@ -467,6 +503,9 @@ impl SyncEngine {
         now_ms: u64,
     ) -> SyncResult {
         let mut result = SyncResult::default();
+        if self.is_locked(monitor_id) {
+            return result;
+        }
         for m in &mut self.monitors {
             if !m.supports_brightness || m.id != monitor_id {
                 continue;
@@ -492,8 +531,9 @@ impl SyncEngine {
     pub fn set_all_brightness(&mut self, brightness: i32, now_ms: u64) -> SyncResult {
         let mut result = SyncResult::default();
         let target = clamp_brightness(brightness, 0, 100);
+        let locked_ids = &self.config.locked_monitors;
         for m in &mut self.monitors {
-            if !m.supports_brightness {
+            if !m.supports_brightness || locked_ids.contains(&m.id) {
                 continue;
             }
             let clamped = Self::clamp_for_monitor(m, target);
@@ -520,8 +560,9 @@ impl SyncEngine {
         let Some(target) = self.find_internal_monitor().map(|m| m.brightness) else {
             return result;
         };
+        let locked_ids = &self.config.locked_monitors;
         for m in &mut self.monitors {
-            if !m.supports_brightness || m.is_internal {
+            if !m.supports_brightness || m.is_internal || locked_ids.contains(&m.id) {
                 continue;
             }
             let clamped = Self::clamp_for_monitor(m, target);
@@ -814,5 +855,70 @@ mod tests {
         assert_eq!(hid_res.writes.len(), 1);
         assert_eq!(hid_res.writes[0].monitor_id, "EXT_ONLY");
         assert_eq!(hid_res.writes[0].target_brightness, 55);
+    }
+
+    #[test]
+    fn test_locked_monitor_is_skipped_in_all_operations() {
+        let cfg = AppConfig {
+            sync_mode: SyncMode::Relative,
+            hid_step: 10,
+            show_osd: true,
+            locked_monitors: vec!["MON_LOCKED".into()],
+            ..Default::default()
+        };
+        let mut engine = SyncEngine::new(cfg);
+        engine.set_monitors(vec![
+            SyncMonitor {
+                id: "MON_LOCKED".into(),
+                is_internal: false,
+                backend: BackendType::DdcCi,
+                brightness: 30,
+                supports_brightness: true,
+            },
+            SyncMonitor {
+                id: "MON_FREE".into(),
+                is_internal: false,
+                backend: BackendType::DdcCi,
+                brightness: 50,
+                supports_brightness: true,
+            },
+        ]);
+
+        // adjust_brightness_by_delta skips locked monitor and reports unlocked OSD level
+        let adj = engine.adjust_brightness_by_delta(10, 1000);
+        assert_eq!(adj.writes.len(), 1);
+        assert_eq!(adj.writes[0].monitor_id, "MON_FREE");
+        assert_eq!(adj.writes[0].target_brightness, 60);
+        assert_eq!(adj.osd_brightness, 60);
+        assert!(adj.should_show_osd);
+        assert_eq!(engine.monitors()[0].brightness, 30);
+
+        // handle_hid_action skips locked monitor
+        let hid = engine.handle_hid_action(HidAction::BrightnessDown, 0, 2000);
+        assert_eq!(hid.writes.len(), 1);
+        assert_eq!(hid.writes[0].monitor_id, "MON_FREE");
+        assert_eq!(hid.writes[0].target_brightness, 50);
+        assert_eq!(hid.osd_brightness, 50);
+        assert_eq!(engine.monitors()[0].brightness, 30);
+
+        // set_monitor_brightness rejects locked monitor directly
+        let direct = engine.set_monitor_brightness("MON_LOCKED", 90, 3000);
+        assert!(direct.writes.is_empty());
+        assert_eq!(engine.monitors()[0].brightness, 30);
+
+        // set_all_brightness skips locked monitor
+        let all = engine.set_all_brightness(80, 4000);
+        assert_eq!(all.writes.len(), 1);
+        assert_eq!(all.writes[0].monitor_id, "MON_FREE");
+        assert_eq!(all.writes[0].target_brightness, 80);
+        assert_eq!(engine.monitors()[0].brightness, 30);
+
+        // When ALL monitors are locked, no writes and no OSD
+        let mut locked_all = engine.config().clone();
+        locked_all.locked_monitors.push("MON_FREE".into());
+        engine.update_config(locked_all);
+        let none = engine.adjust_brightness_by_delta(10, 5000);
+        assert!(none.writes.is_empty());
+        assert!(!none.should_show_osd);
     }
 }

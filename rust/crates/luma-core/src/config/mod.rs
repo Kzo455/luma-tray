@@ -68,6 +68,7 @@ pub fn create_default() -> AppConfig {
         hid_step: 10,
         show_osd: true,
         hid_inspector: false,
+        locked_monitors: Vec::new(),
         mouse_brightness_step: 5,
         mouse_volume_step: 2,
         mouse_shortcuts: default_mouse_shortcuts(),
@@ -132,6 +133,14 @@ pub fn parse_ini(content: &str) -> AppConfig {
                 }
                 "show_osd" => cfg.show_osd = parse_bool(val, cfg.show_osd),
                 "hid_inspector" => cfg.hid_inspector = parse_bool(val, cfg.hid_inspector),
+                "locked_monitors" => {
+                    cfg.locked_monitors = val
+                        .split(',')
+                        .map(trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect();
+                }
                 _ => {} // legacy gamma_* keys are safely ignored
             }
         } else if current_section == "mouseshortcuts" {
@@ -490,6 +499,22 @@ mod tests {
         let leading_zero = parse_ini("[MouseShortcuts]\nbinding0=mouse4,volume,08,0\n");
         assert_eq!(leading_zero.mouse_shortcuts.len(), 1);
         assert_eq!(leading_zero.mouse_shortcuts[0].step_override, 8);
+
+        // locked_monitors roundtrip & toggle helper
+        let mut lock_cfg = parse_ini(
+            "[General]\nlocked_monitors = \\\\?\\DISPLAY#AOC2403#1 , , \\\\?\\DISPLAY#RTK2555#2\n",
+        );
+        assert_eq!(
+            lock_cfg.locked_monitors,
+            vec![r"\\?\DISPLAY#AOC2403#1", r"\\?\DISPLAY#RTK2555#2"]
+        );
+        assert!(lock_cfg.is_monitor_locked(r"\\?\DISPLAY#AOC2403#1"));
+        assert!(!lock_cfg.is_monitor_locked("OTHER"));
+        assert!(!lock_cfg.toggle_monitor_lock(r"\\?\DISPLAY#AOC2403#1"));
+        assert!(!lock_cfg.is_monitor_locked(r"\\?\DISPLAY#AOC2403#1"));
+        assert!(lock_cfg.toggle_monitor_lock("EXT_3"));
+        let lock_rt = parse_ini(&serialize_ini(&lock_cfg));
+        assert_eq!(lock_rt.locked_monitors, lock_cfg.locked_monitors);
 
         // Legacy xbutton1_brightness / xbutton2_volume keys remain backward-compatible
         let legacy = parse_ini("[MouseShortcuts]\nxbutton1_brightness=false\nxbutton2_volume=1\n");

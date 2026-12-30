@@ -11,10 +11,10 @@ luma-tray  ──►  luma-platform  ──►  luma-core
   - Pure, cross-platform testable domain logic: types, `Percent` newtype, `CoreError`, trait seams (`Clock`, `BrightnessBackend`, `VolumeControl`), INI config parsing/serialization (`config/`), brightness sync engine (`sync/`), coalescing command queue & DDC/WMI/HDR rules (`display/`), HID report matching & processor (`input/hid/`), mouse chord state machine & latency formatting (`input/mouse/`), and UI wheel/layout math (`ui/`).
 - **`luma-platform`** (all Win32/COM FFI)
   - Shared foundation: `wide.rs`, `handle.rs`, `com.rs`, `registry.rs`, `window.rs`, `msg.rs`, `timer.rs`, `error.rs`.
-  - OS integrations: `elevation.rs`, `startup.rs`, `theme.rs`, `audio.rs`, `d2d.rs`, `display/{topology,wmi,ddcci,hdr}.rs`, `input/{raw_input,hid_device,power,mouse_hook/}.rs`.
+  - OS integrations: `elevation.rs`, `startup.rs`, `theme.rs`, `shell_osd.rs`, `audio.rs`, `d2d.rs`, `display/{topology,wmi,ddcci,hdr}.rs`, `input/{raw_input,hid_device,power,mouse_hook/}.rs`.
   - Thin compatibility shims: `types.rs` (`MonitorInfo` with `HMONITOR`/`LUID` + re-exports from `luma-core`), `config.rs` (`%APPDATA%\LumaTray\...` path wrapper), `sync_engine.rs` (`MonitorInfo` adapter).
 - **`luma-tray`** (`#![deny(unsafe_code)]` with per-module `#[allow(unsafe_code)]` only where Win32 UI/interop remains)
-  - Binary composition root (`main.rs`, 121 lines), `app/{events,controller,commands,menu}.rs`, `services/monitor_manager.rs` (0 `unsafe` in production code), and `ui/{tray_icon/,flyout/,osd/}`.
+  - Binary composition root (`main.rs`, 121 lines), `app/{events,controller,commands,menu}.rs`, `services/monitor_manager.rs` (0 `unsafe` in production code), and `ui/{tray_icon/,flyout/}`.
   - `build.rs` compiles `../../../resources/app.rc` via `embed-resource` (resources are retained at repo root; original C++ sources were removed after porting and remain available in git history at commit `e5c1122`).
   - `[[bin]] test = false` because `main.rs` is a `#![windows_subsystem = "windows"]` GUI entry point; unit tests live in the `luma_tray` library target (`src/lib.rs`).
 
@@ -29,7 +29,7 @@ luma-tray  ──►  luma-platform  ──►  luma-core
 
 - **`luma-core`**: `#![forbid(unsafe_code)]`. Zero `unsafe` allowed ever.
 - **`luma-platform`**: `unsafe` permitted only inside FFI wrappers; every `unsafe` block must document its invariants (`// SAFETY: ...`). Workspace lints enforce `unsafe_op_in_unsafe_fn = "deny"`, `clippy::all = "deny"`, and `clippy::undocumented_unsafe_blocks = "deny"` (`missing_debug_implementations = "warn"`).
-- **`luma-tray`**: `#![deny(unsafe_code)]` at crate root. `services/monitor_manager.rs` has zero `unsafe` in production code (`#[allow(unsafe_code)]` scoped strictly to `#[cfg(test)]`). Only `ui/{tray_icon/,flyout/,osd/}` and `main.rs` retain scoped `#[allow(unsafe_code)]` for Win32 GUI/hook interop.
+- **`luma-tray`**: `#![deny(unsafe_code)]` at crate root. `services/monitor_manager.rs` has zero `unsafe` in production code (`#[allow(unsafe_code)]` scoped strictly to `#[cfg(test)]`). Only `ui/{tray_icon/,flyout/}` and `main.rs` retain scoped `#[allow(unsafe_code)]` for Win32 GUI/hook interop.
 
 ## How to Add a Brightness Backend
 

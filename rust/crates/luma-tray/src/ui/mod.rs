@@ -1,5 +1,4 @@
-//! UI layer (system tray icon, brightness flyout, and on-screen display).
+//! UI layer (system tray icon and brightness flyout).
 
 pub mod flyout;
-pub mod osd;
 pub mod tray_icon;

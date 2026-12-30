@@ -303,6 +303,13 @@ impl FlyoutState {
             width_dip - 14.0,
             row_top + layout::ROW_HEIGHT_DIP - 8.0,
         );
+        let locked = self.config.is_monitor_locked(&m.id);
+        let lock_rect = rect_f(
+            width_dip - 170.0,
+            row_top + 9.0,
+            width_dip - 122.0,
+            row_top + 25.0,
+        );
         let badge_rect = rect_f(
             width_dip - 118.0,
             row_top + 9.0,
@@ -314,10 +321,10 @@ impl FlyoutState {
         let track_half_h = 2.5;
         let thumb_x = layout::slider_thumb_x(m.brightness);
 
-        let active =
-            self.dragging_slider_idx == idx as i32 || self.hovered_slider_idx == idx as i32;
+        let active = !locked
+            && (self.dragging_slider_idx == idx as i32 || self.hovered_slider_idx == idx as i32);
         let outer_r = if active { 9.0 } else { 8.0 };
-        let inner_r = if self.dragging_slider_idx == idx as i32 {
+        let inner_r = if self.dragging_slider_idx == idx as i32 && !locked {
             3.5
         } else if active {
             5.5
@@ -328,6 +335,11 @@ impl FlyoutState {
             color_rgba(1.0, 1.0, 1.0, 1.0)
         } else {
             color_rgba(0.28, 0.28, 0.30, 1.0)
+        };
+        let fill_col = if locked {
+            palette.sub_fg_col
+        } else {
+            palette.accent_col
         };
 
         // SAFETY: All calls execute between BeginDraw and EndDraw with valid COM pointers.
@@ -345,7 +357,7 @@ impl FlyoutState {
                     &rect_f(
                         layout::SLIDER_LEFT_DIP,
                         row_top + 6.0,
-                        width_dip - 122.0,
+                        width_dip - 174.0,
                         row_top + 28.0,
                     ),
                     brush,
@@ -355,6 +367,9 @@ impl FlyoutState {
 
                 let pct_w = to_wide(&format!("{}%", m.brightness));
                 let _ = lf.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+                if locked {
+                    brush.SetColor(&palette.sub_fg_col);
+                }
                 rt.DrawText(
                     &pct_w,
                     lf,
@@ -364,6 +379,38 @@ impl FlyoutState {
                         layout::SLIDER_RIGHT_DIP,
                         row_top + 28.0,
                     ),
+                    brush,
+                    Default::default(),
+                    Default::default(),
+                );
+            }
+
+            let lock_hover = self.hovered_lock_idx == idx as i32;
+            let lock_bg = if locked {
+                color_rgba(
+                    palette.accent_col.r,
+                    palette.accent_col.g,
+                    palette.accent_col.b,
+                    if lock_hover { 0.30 } else { 0.22 },
+                )
+            } else if lock_hover {
+                palette.btn_hover_bg
+            } else {
+                palette.btn_bg
+            };
+            brush.SetColor(&lock_bg);
+            rt.FillRoundedRectangle(&rounded_rect(lock_rect, 3.0, 3.0), brush);
+            if let Some(ref sf) = self.small_format {
+                brush.SetColor(if locked {
+                    &palette.accent_col
+                } else {
+                    &palette.sub_fg_col
+                });
+                let l_w = to_wide(if locked { "Locked" } else { "Lock" });
+                rt.DrawText(
+                    &l_w,
+                    sf,
+                    &lock_rect,
                     brush,
                     Default::default(),
                     Default::default(),
@@ -401,7 +448,7 @@ impl FlyoutState {
             );
 
             if thumb_x > layout::SLIDER_LEFT_DIP {
-                brush.SetColor(&palette.accent_col);
+                brush.SetColor(&fill_col);
                 rt.FillRoundedRectangle(
                     &rounded_rect(
                         rect_f(
@@ -427,7 +474,7 @@ impl FlyoutState {
             brush.SetColor(&palette.border_col);
             rt.DrawEllipse(&ellipse, brush, 1.0, None);
 
-            brush.SetColor(&palette.accent_col);
+            brush.SetColor(&fill_col);
             rt.FillEllipse(
                 &D2D1_ELLIPSE {
                     point: pt_f(thumb_x, track_cy),

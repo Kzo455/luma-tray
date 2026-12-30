@@ -8,7 +8,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
-use luma_core::types::{MouseChordTarget, SyncMode};
+use luma_core::types::{HidAction, MouseChordTarget, SyncMode};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
@@ -34,6 +34,9 @@ pub enum AppEvent {
         monitor_id: String,
         value: i32,
     },
+    ToggleMonitorLock {
+        monitor_id: String,
+    },
     SyncAllMonitors,
     SetSyncMode {
         mode: SyncMode,
@@ -54,7 +57,8 @@ pub enum AppEvent {
     MouseLatencyFlush,
     AudioEndpointChanged,
     HidAction {
-        delta: i32,
+        action: HidAction,
+        step_override: i32,
         is_absolute: bool,
         value: i32,
     },

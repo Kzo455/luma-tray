@@ -185,6 +185,91 @@ impl TrayIcon {
         let chk = |cond: bool| -> u32 { if cond { MF_CHECKED.0 } else { 0 } };
         let gray = |cond: bool| -> u32 { if cond { MF_GRAYED.0 } else { 0 } };
 
+        // Per-monitor native Win32 brightness submenus
+        if !self.monitors.is_empty() {
+            for (idx, mon) in self
+                .monitors
+                .iter()
+                .take(menu_id::MAX_MENU_MONITORS)
+                .enumerate()
+            {
+                // SAFETY: `CreatePopupMenu` has no preconditions.
+                if let Ok(mon_sub) = unsafe { CreatePopupMenu() } {
+                    let base =
+                        menu_id::IDM_MONITOR_BASE + (idx as u32) * menu_id::MONITOR_ID_STRIDE;
+                    append_str(
+                        mon_sub,
+                        MF_STRING.0 | gray(mon.locked || mon.brightness <= 0),
+                        (base + menu_id::MONITOR_OFFSET_DEC10) as usize,
+                        "Decrease (-10%)",
+                    );
+                    append_str(
+                        mon_sub,
+                        MF_STRING.0 | gray(mon.locked || mon.brightness >= 100),
+                        (base + menu_id::MONITOR_OFFSET_INC10) as usize,
+                        "Increase (+10%)",
+                    );
+                    append_str(mon_sub, MF_SEPARATOR.0, 0, "");
+                    for (offset, pct) in [
+                        (menu_id::MONITOR_OFFSET_SET_0, 0),
+                        (menu_id::MONITOR_OFFSET_SET_25, 25),
+                        (menu_id::MONITOR_OFFSET_SET_50, 50),
+                        (menu_id::MONITOR_OFFSET_SET_75, 75),
+                        (menu_id::MONITOR_OFFSET_SET_100, 100),
+                    ] {
+                        append_str(
+                            mon_sub,
+                            MF_STRING.0 | chk(mon.brightness == pct) | gray(mon.locked),
+                            (base + offset) as usize,
+                            &format!("{pct}%"),
+                        );
+                    }
+                    append_str(mon_sub, MF_SEPARATOR.0, 0, "");
+                    append_str(
+                        mon_sub,
+                        MF_STRING.0 | chk(mon.locked),
+                        (base + menu_id::MONITOR_OFFSET_TOGGLE_LOCK) as usize,
+                        "Lock Brightness",
+                    );
+                    let label = if mon.locked {
+                        format!("{} — {}% [Locked]", mon.name, mon.brightness)
+                    } else {
+                        format!("{} — {}%", mon.name, mon.brightness)
+                    };
+                    append_str(menu, MF_POPUP.0, mon_sub.0 as usize, &label);
+                }
+            }
+            if self.monitors.len() >= 2 {
+                append_str(
+                    menu,
+                    MF_STRING.0,
+                    menu_id::IDM_SYNC_ALL_MONITORS as usize,
+                    "Sync All Monitors",
+                );
+            }
+            append_str(menu, MF_SEPARATOR.0, 0, "");
+        }
+
+        append_str(
+            menu,
+            MF_STRING.0,
+            menu_id::IDM_OPEN_DISPLAY_SETTINGS as usize,
+            "Windows Display Settings...",
+        );
+        append_str(
+            menu,
+            MF_STRING.0,
+            menu_id::IDM_OPEN_SOUND_SETTINGS as usize,
+            "Windows Sound Settings...",
+        );
+        append_str(
+            menu,
+            MF_STRING.0,
+            menu_id::IDM_OPEN_VOLUME_MIXER as usize,
+            "Windows Volume Mixer...",
+        );
+        append_str(menu, MF_SEPARATOR.0, 0, "");
+
         // SAFETY: `CreatePopupMenu` has no preconditions.
         if let Ok(sync_sub) = unsafe { CreatePopupMenu() } {
             append_str(
@@ -375,7 +460,7 @@ impl TrayIcon {
             menu,
             MF_STRING.0 | chk(cfg.show_osd),
             menu_id::IDM_TOGGLE_OSD as usize,
-            "Show OSD on Shortcuts",
+            "Show Native OSD on Shortcuts",
         );
         append_str(
             menu,

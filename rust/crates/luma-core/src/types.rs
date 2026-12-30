@@ -438,6 +438,7 @@ pub struct AppConfig {
     pub hid_step: i32,
     pub show_osd: bool,
     pub hid_inspector: bool,
+    pub locked_monitors: Vec<String>,
     pub mouse_brightness_step: i32,
     pub mouse_volume_step: i32,
     pub mouse_shortcuts: Vec<MouseShortcutBinding>,
@@ -448,6 +449,29 @@ pub struct AppConfig {
     pub hid_bindings: Vec<HidBinding>,
 }
 
+impl AppConfig {
+    /// Returns `true` if `monitor_id` is currently locked from brightness changes.
+    pub fn is_monitor_locked(&self, monitor_id: &str) -> bool {
+        let needle = monitor_id.trim();
+        !needle.is_empty() && self.locked_monitors.iter().any(|id| id == needle)
+    }
+
+    /// Toggles lock state for `monitor_id`, returning `true` if the monitor is now locked.
+    pub fn toggle_monitor_lock(&mut self, monitor_id: &str) -> bool {
+        let needle = monitor_id.trim();
+        if needle.is_empty() {
+            return false;
+        }
+        if let Some(pos) = self.locked_monitors.iter().position(|id| id == needle) {
+            self.locked_monitors.remove(pos);
+            false
+        } else {
+            self.locked_monitors.push(needle.to_string());
+            true
+        }
+    }
+}
+
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
@@ -455,6 +479,7 @@ impl Default for AppConfig {
             hid_step: 10,
             show_osd: true,
             hid_inspector: false,
+            locked_monitors: Vec::new(),
             mouse_brightness_step: 5,
             mouse_volume_step: 2,
             mouse_shortcuts: Vec::new(),

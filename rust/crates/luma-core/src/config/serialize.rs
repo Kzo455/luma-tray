@@ -34,6 +34,15 @@ pub fn serialize_ini(config: &AppConfig) -> String {
     let _ = writeln!(out, "hid_step={}", config.hid_step.clamp(1, 50));
     let _ = writeln!(out, "show_osd={}", u8::from(config.show_osd));
     let _ = writeln!(out, "hid_inspector={}", u8::from(config.hid_inspector));
+    let locked: Vec<&str> = config
+        .locked_monitors
+        .iter()
+        .map(|id| trim(id))
+        .filter(|id| !id.is_empty())
+        .collect();
+    if !locked.is_empty() {
+        let _ = writeln!(out, "locked_monitors={}", locked.join(","));
+    }
     out.push('\n');
 
     out.push_str("[MouseShortcuts]\n");

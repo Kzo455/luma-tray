@@ -13,6 +13,7 @@ pub mod handle;
 pub mod input;
 pub mod msg;
 pub mod registry;
+pub mod shell_osd;
 pub mod startup;
 pub mod sync_engine;
 pub mod theme;
